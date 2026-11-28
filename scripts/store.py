@@ -18,6 +18,7 @@ import datetime
 import difflib
 import hashlib
 import json
+import re
 import os
 import pathlib
 import re
@@ -179,7 +180,7 @@ CREATE TABLE IF NOT EXISTS interview (
   id            INTEGER PRIMARY KEY,
   application_id INTEGER NOT NULL REFERENCES application(id),
   round         TEXT NOT NULL,
-  kind          TEXT,                  -- recruiter / technical / system / onsite / ai_voice
+  kind          TEXT,                  -- recruiter / technical / system / onsite / ai_voice / assessment
   scheduled_at  TEXT,
   status        TEXT NOT NULL DEFAULT 'pending',  -- pending / scheduled / held / passed / failed
   feedback_ref  TEXT,                  -- pointer to markdown (the in-room narrative)
@@ -698,6 +699,243 @@ def repair(db_path):
         conn.close()
 
 
+SUBMISSION_OUTCOME = "Application Submitted"
+POSTING_URL_RE = re.compile(r"https?://[^\s|,;)]+")
+
+
+def _posting_url(note):
+    """The posting link out of a submission note: the last https?:// match
+    (a LinkedIn redirect in the same note is not the posting) minus any
+    trailing punctuation; None when the note carries no link."""
+    if not note:
+        return None
+    matches = POSTING_URL_RE.findall(note)
+    if not matches:
+        return None
+    return matches[-1].rstrip(".,;")
+
+
+def backfill_postings(db_path):
+    """One-shot, idempotent: for every application still without a
+    posting link, take the earliest 'Application Submitted' event's note,
+    extract the posting link (the last URL in the note — a LinkedIn
+    redirect in the same note is not the posting), upsert the job_opening
+    (key: company + role as title + the link) and attach it when the link
+    slot is free. No link in the note: counted in skipped_no_url.
+    Applications with no submission event are skipped (no URL to extract).
+    The op touches only the posting table and the application's link
+    column, never the events, so the ledger's export stays byte-stable.
+    A second run finds every application already linked and creates
+    nothing. Returns {"created": int, "attached": int,
+    "skipped_no_url": int}."""
+    conn = db_connect(db_path)
+    try:
+        with conn:
+            created = attached = skipped = 0
+            for app_id, company, app_role in conn.execute(
+                    "SELECT a.id, c.name, a.role FROM application a "
+                    "JOIN company c ON c.id = a.company_id "
+                    "WHERE a.job_opening_id IS NULL ORDER BY a.id"):
+                note = conn.execute(
+                    "SELECT note FROM event "
+                    "WHERE application_id = ? AND outcome = ? "
+                    "ORDER BY id LIMIT 1",
+                    (app_id, SUBMISSION_OUTCOME)).fetchone()
+                if note is None:
+                    continue
+                url = _posting_url(note[0])
+                if url is None:
+                    skipped += 1
+                    continue
+                before = conn.execute(
+                    "SELECT COUNT(*) FROM job_opening").fetchone()[0]
+                jo_id = _job_opening_upsert(
+                    conn, company_key(company), app_role, url, {})
+                if conn.execute(
+                        "SELECT COUNT(*) FROM job_opening").fetchone()[0] \
+                        > before:
+                    created += 1
+                cur = conn.execute(
+                    "UPDATE application SET job_opening_id = ? "
+                    "WHERE id = ? AND job_opening_id IS NULL",
+                    (jo_id, app_id))
+                attached += cur.rowcount
+            return {"created": created, "attached": attached,
+                    "skipped_no_url": skipped}
+    finally:
+        conn.close()
+
+
+# ---- Round derivation (the backfill-interviews predicate) -------------------
+# The shared predicate: is this event a round-state event? It is the same
+# test the divergence scan uses (the two can't drift apart). Skip iff the
+# outcome is 'Outreach', or the outcome is 'Other' AND the type is
+# 'Interview' (an Assessment-type event with outcome 'Other' is still a
+# round — instruction 12: assessments are interview steps, and the
+# pre-ruling pattern logged some as Other).
+
+def _is_round_event(etype, outcome):
+    if etype not in ("Interview", "Assessment"):
+        return False
+    if outcome == "Outreach":
+        return False
+    if outcome == "Other" and etype == "Interview":
+        return False
+    return True
+
+
+# outcome -> interview status, for the round-state events; anything not
+# listed maps to 'pending' (the safe default). 'Other' is type-specific:
+# it is a round only for type Assessment, where it maps to 'held' (the
+# note carries the completion precision).
+ROUND_STATUS_MAP = {
+    "Interview Held": "held",
+    "Completed": "held",
+    "Round Passed": "held",
+    "AI Voice Interview Completed": "held",
+    "Interview Scheduled": "scheduled",
+    "Phone Screen Scheduled": "scheduled",
+    "Recruiter Call Scheduled": "scheduled",
+    "Interview Invited": "scheduled",
+    "Rescheduled": "scheduled",
+    "Reschedule Confirmed": "scheduled",
+    "Not Selected": "failed",
+    "Role Paused": "pending",
+}
+ROUND_TERMINAL_STATUSES = ("held", "passed", "failed")
+
+
+def _round_kind(etype, channel, outcome):
+    """The round's kind from the event's type / channel / outcome:
+    type Assessment -> assessment; channel Coderbyte / CoderPad, or
+    type/outcome containing 'AI Voice' -> ai_voice; channel Phone ->
+    recruiter; default -> technical (the channel is the medium, not the
+    kind — the backfill uses a conservative default; the hat can refine
+    when it logs the round live)."""
+    if etype == "Assessment":
+        return "assessment"
+    if channel in ("Coderbyte", "CoderPad"):
+        return "ai_voice"
+    if "AI Voice" in (etype or "") or "AI Voice" in (outcome or ""):
+        return "ai_voice"
+    if channel == "Phone":
+        return "recruiter"
+    return "technical"
+
+
+def _round_status(etype, outcome):
+    """The event's mapped round status; 'Other' (Assessment only) is held
+    (the note carries the completion precision); anything else not in the
+    map is pending (the safe default)."""
+    if outcome == "Other":
+        return "held" if etype == "Assessment" else "pending"
+    return ROUND_STATUS_MAP.get(outcome, "pending")
+
+
+def backfill_interviews(db_path):
+    """One-shot, idempotent: for every application with round-state events
+    (the _is_round_event predicate, applied to its events in
+    (date_iso, id) order), derive the interview round rows. Round 1
+    begins at the application's first round-state event; a further round
+    begins only when a round-state event whose mapped status is terminal
+    (held / passed / failed) follows a round that already reached a
+    terminal state — a held event after the previous round was held is a
+    re-screen (round 2), a Not Selected after the round was held ends
+    that round 'failed' (no new round). The invite / scheduled /
+    reschedule events (mapped 'scheduled') attach to the current round
+    WITHOUT changing its state — a held->scheduled->held sequence is one
+    round ending held, and a scheduled event can never trigger a new
+    round (the brief's status-flip model collapses exactly that case).
+    Per round: round 'Round N'; kind per the event's type / channel /
+    outcome; status the latest STATE-changing event's mapped status (an
+    invite->held round ends held; a held->not-selected round ends
+    failed); scheduled_at the earliest event's date_iso. The upsert
+    converges: a missing row is created, an existing row with the same
+    status is a no-op, one with a different status is updated (the bulk
+    derivation must converge on a re-run after a live status change —
+    the interview op's refuse-on-status-change is for the live path,
+    where a status change is a deliberate set-interview). The op
+    touches only the interview table, never the events, so the
+    ledger's export stays byte-stable. A second run creates 0, updates
+    0. Returns {"created": int, "updated": int, "skipped": int}."""
+    conn = db_connect(db_path)
+    try:
+        with conn:
+            created = updated = skipped = 0
+            app_ids = [r[0] for r in conn.execute(
+                "SELECT DISTINCT application_id FROM event "
+                "WHERE application_id IS NOT NULL ORDER BY application_id"
+            ).fetchall()]
+            for app_id in app_ids:
+                events = conn.execute(
+                    "SELECT type, channel, outcome, date_iso FROM event "
+                    "WHERE application_id = ? "
+                    "ORDER BY date_iso, id", (app_id,)).fetchall()
+                rounds = []  # per round: [kind, status, scheduled_at]
+                for etype, channel, outcome, date_iso in events:
+                    if not _is_round_event(etype, outcome):
+                        continue
+                    st = _round_status(etype, outcome)
+                    if not rounds:
+                        # the first round-state event for the
+                        # application: round 1 begins.
+                        rounds.append(
+                            [_round_kind(etype, channel, outcome), st,
+                             date_iso])
+                    elif (st in ROUND_TERMINAL_STATUSES
+                          and rounds[-1][1] in ROUND_TERMINAL_STATUSES
+                          and st != "failed"):
+                        # an event in a terminal state (held / passed)
+                        # following a round that already reached a
+                        # terminal state: a new round begins. held ->
+                        # held = round 2 (the re-screen); held ->
+                        # passed = round 2 (a fresh round that the
+                        # company advanced the candidate into). A 'failed'
+                        # event (Not Selected) always ATTACHES to the
+                        # current round — the rejection is that round's
+                        # outcome (held -> not selected ends it
+                        # 'failed'; scheduled -> not selected ends it
+                        # 'failed'), never a new round.
+                        rounds.append(
+                            [_round_kind(etype, channel, outcome), st,
+                             date_iso])
+                    elif st == "scheduled":
+                        # the invite / reschedule vocabulary: it attaches
+                        # to the current round without changing the
+                        # round's state (held -> scheduled -> held is
+                        # one round ending held; a scheduled event can
+                        # never trigger a new round).
+                        pass
+                    else:
+                        rounds[-1][1] = st
+                for n, (kind, st, sched) in enumerate(rounds, 1):
+                    label = "Round %d" % n
+                    row = conn.execute(
+                        "SELECT id, status FROM interview "
+                        "WHERE application_id = ? AND round = ?",
+                        (app_id, label)).fetchone()
+                    if row is None:
+                        conn.execute(
+                            "INSERT INTO interview (application_id, round, "
+                            "kind, scheduled_at, status, created_at, "
+                            "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            (app_id, label, kind, sched, st,
+                             _today_iso(), _today_iso()))
+                        created += 1
+                    elif row[1] != st:
+                        conn.execute(
+                            "UPDATE interview SET status = ?, "
+                            "updated_at = ? WHERE id = ?",
+                            (st, _today_iso(), row[0]))
+                        updated += 1
+                    else:
+                        skipped += 1
+            return {"created": created, "updated": updated,
+                    "skipped": skipped}
+    finally:
+        conn.close()
+
+
 LOG_HEADER = "Date\tTask\tAction\tDecision\tNext"
 
 
@@ -1024,6 +1262,66 @@ def _company_part(name_line):
     return name_line.split(" — ")[0].replace("*", "").strip()
 
 
+def _split_outside_parens(text, sep):
+    """Split text on sep, but only when sep is NOT inside parentheses.
+    The cast's grouped lines carry em-dashes inside qualifiers
+    ('Acme (3/15 → 4/16, user decision — the redirect ...)' ) —
+    those must not be treated as the name/annotation boundary."""
+    parts = []
+    depth = 0
+    current = []
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "(":
+            depth += 1
+            current.append(ch)
+        elif ch == ")":
+            depth -= 1
+            current.append(ch)
+        elif depth == 0 and text[i:i+len(sep)] == sep:
+            parts.append("".join(current))
+            current = []
+            i += len(sep)
+            continue
+        else:
+            current.append(ch)
+        i += 1
+    parts.append("".join(current))
+    return parts
+
+
+def _cast_names(line):
+    """The company names named in a cast line. A line may name one company
+    (a per-company line: 'Acme — ...') or many (a grouped line:
+    'Closed: Globex Corp. (3/5), Initech Labs (3/5) — the store
+    holds the rows'). For grouped lines the company names are the
+    comma-separated entries before the first out-of-parens ' — '
+    separator, each with a trailing '(date)' or similar qualifier
+    stripped. Returns a list of name strings."""
+    before = line.replace("*", "").strip()
+    if before.startswith("- "):
+        before = before[2:]
+    # Split on the first em-dash that is NOT inside parentheses
+    name_zone = _split_outside_parens(before, " — ")[0].strip()
+    # If the name zone has a ':' prefix (e.g. 'Closed:', 'Rejected:',
+    # 'Submitted, no response as of 11/12:'), drop the prefix
+    if ":" in name_zone:
+        _prefix, rest = name_zone.split(":", 1)
+        name_zone = rest.strip()
+    # Split on commas: each entry is a company name + optional qualifier
+    entries = [e.strip() for e in name_zone.split(",") if e.strip()]
+    names = []
+    for e in entries:
+        # Strip a trailing '(date)' or '(qualifier)' from the entry
+        m = re.match(r"^(.*?)\s*\([^)]*\)\s*$", e)
+        name = m.group(1).strip() if m else e
+        # Drop empty or purely-qualifier entries
+        if name and not re.match(r"^[0-9/\-→ ]+$", name):
+            names.append(name)
+    return names
+
+
 def _names_match(key, name):
     """Bidirectional, case-insensitive: the key names the narrative company
     or the narrative name names the key. Naming drift (suffixes, wrappers)
@@ -1046,6 +1344,9 @@ def divergence(db_path, qa_path, cast_path, hubs_dir=None):
          (a round may not be live yet); a stale or malformed hub is.
       3. Cast naming — every advanced/rejected/closed application's company
          is named in the cast file.
+      4. Interview rows — every application with one or more round-state events (the
+         _is_round_event predicate, the same test the backfill uses) has at
+         least one row in the interview table.
      A naming match is bidirectional and case-insensitive: a section or
      line's company part names a store key when either contains the other
      — naming drift is not drift, a company sharing no name at all is.
@@ -1077,9 +1378,10 @@ def divergence(db_path, qa_path, cast_path, hubs_dir=None):
             drift.append("qa: no '## ' section naming %r" % (comp,))
 
     # 3. Cast naming (per company: one naming covers all of its applications)
-    cast_names = [_company_part(ln[2:])
-                  for ln in _read_text(cast_path).split("\n")
-                  if ln.startswith("- ")]
+    cast_names = []
+    for ln in _read_text(cast_path).split("\n"):
+        if ln.startswith("- "):
+            cast_names.extend(_cast_names(ln))
     cast_targets = sorted({
         company for company, _role, st, _sd_iso, _le in apps
         if st in ("advanced", "rejected", "closed")
@@ -1108,6 +1410,45 @@ def divergence(db_path, qa_path, cast_path, hubs_dir=None):
                     "hub: %s hub dated %s is older than %s status date %s"
                     % (company, m.group(1), role, dates.get(le))
                 )
+
+    # 4. Interview rows (unconditional, like the QA and cast checks: the
+    # round's typed record must exist whenever a round-state event was
+    # logged — the backstop for the hat's interview op call). The
+    # _is_round_event predicate is shared with the backfill so the two
+    # can't drift apart: the same event set the backfill derives its
+    # rounds from — the type filter is the predicate's own type test
+    # (its first clause, pre-computed for SQL), the application_id IS
+    # NOT NULL filter is the backfill's, and the outcome clause is
+    # applied row by row below, exactly as the backfill applies it.
+    # (Pre-migration fixtures carry legacy-type rows such as 'Interview
+    # Invitation' linked to no application — not rounds by either
+    # measure.)
+    conn = db_connect(db_path)
+    try:
+        round_apps = conn.execute(
+            "SELECT application_id, company_key, type, outcome FROM event "
+            "WHERE application_id IS NOT NULL AND type IN "
+            "('Interview', 'Assessment')"
+        ).fetchall()
+        with_rows = {
+            app_id for (app_id,) in conn.execute(
+                "SELECT application_id FROM interview"
+            ).fetchall()
+        }
+    finally:
+        conn.close()
+    round_events = {}
+    for app_id, company_key, etype, outcome in round_apps:
+        if _is_round_event(etype, outcome):
+            round_events[app_id] = (company_key,
+                                    round_events.get(app_id, (None, 0))[1] + 1)
+    for app_id, (company_key, count) in sorted(round_events.items()):
+        if app_id in with_rows:
+            continue
+        drift.append(
+            "interview: %r has %d round event(s) but no interview row"
+            % (company_key, count)
+        )
     return drift
 
 
@@ -1235,7 +1576,7 @@ def near_companies(db_path, name):
 # log-event and the migrations auto-create).
 
 JOB_OPENING_STATUSES = ("open", "applied", "closed")
-INTERVIEW_KINDS = ("recruiter", "technical", "system", "onsite", "ai_voice")
+INTERVIEW_KINDS = ("recruiter", "technical", "system", "onsite", "ai_voice", "assessment")
 INTERVIEW_STATUSES = ("pending", "scheduled", "held", "passed", "failed")
 INTERACTION_KINDS = ("email", "call", "meet", "post")
 INTERACTION_DIRECTIONS = ("in", "out")
@@ -1346,11 +1687,15 @@ def upsert_application(db_path, company, role, job_opening_id=None,
                        contact=None, applied_date=None):
     """Create-or-verify an application keyed by (company, role) — the same
     key the ledger path uses, so a typed call reuses the application a
-    status-setting event created. The company (and `contact`, by name)
-    must exist. Stored NULLs (job_opening_id, contact_id, applied_date)
-    may be filled by a re-run. Returns the row id."""
+    status-setting event created. The role is stripped before the key
+    lookup and the insert (whitespace drift is not a new application, the
+    same rule the event path's _find_application / _resolve_application
+    already apply). The company (and `contact`, by name) must exist.
+    Stored NULLs (job_opening_id, contact_id, applied_date) may be filled
+    by a re-run. Returns the row id."""
     if applied_date is not None:
         applied_date = to_iso(applied_date)
+    role = role.strip()
     conn = db_connect(db_path)
     try:
         with conn:
@@ -2925,6 +3270,19 @@ def main(argv=None):
              "(company key, role) match; the ledger stays byte-stable")
     p.add_argument("--db", required=True)
 
+    p = sub.add_parser(
+        "backfill-postings",
+        help="one-shot: parse the pre-URL-field submission notes, upsert "
+             "the postings, and attach them to the unlinked applications")
+    p.add_argument("--db", required=True)
+
+    p = sub.add_parser(
+        "backfill-interviews",
+        help="one-shot: derive the interview round rows from the "
+             "round-state events (idempotent; the ledger stays "
+             "byte-stable)")
+    p.add_argument("--db", required=True)
+
     p = sub.add_parser("migrate", help="one-shot: the ledger TSV (and log TSVs) in, the db out")
     p.add_argument("--db", required=True)
     p.add_argument("--ledger", required=True)
@@ -3235,6 +3593,12 @@ def main(argv=None):
     elif args.op == "repair":
         res = repair(args.db)
         print("linked=%d" % res["linked"])
+    elif args.op == "backfill-postings":
+        res = backfill_postings(args.db)
+        print(json.dumps(res))
+    elif args.op == "backfill-interviews":
+        res = backfill_interviews(args.db)
+        print(json.dumps(res))
     elif args.op == "migrate":
         counts = migrate(args.db, args.ledger, logs_dir=args.logs_dir)
         print(

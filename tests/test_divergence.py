@@ -16,6 +16,11 @@ class TestDivergence(unittest.TestCase):
         self.db = pathlib.Path(self.tmp.name) / "t.db"
         store.migrate(self.db, helpers.FIXTURES / "ledger_fixture.tsv",
                       logs_dir=helpers.FIXTURES / "logdir")
+        # the fixture carries a round-state event (Acme's Completed);
+        # the divergence op's interview-rows check needs its typed
+        # record, so run the one-shot backfill — the same op that fills
+        # it in a real store.
+        store.backfill_interviews(self.db)
         self.qa = STATE / "qa_fixture.md"
         self.cast = STATE / "cast_fixture.md"
         self.hubs = STATE / "hubs"
