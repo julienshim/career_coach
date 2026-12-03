@@ -93,7 +93,8 @@ class TestSchema(unittest.TestCase):
             self.assertEqual(_columns(conn, "event"),
                              {"id", "date", "date_iso", "type", "application_id",
                               "company_key", "role", "channel", "outcome",
-                              "note", "raw_row", "created_at"})
+                              "note", "note_external", "url", "raw_row",
+                              "created_at"})
             self.assertEqual(_columns(conn, "application"),
                              {"id", "company_id", "job_opening_id", "role",
                               "contact_id", "applied_date", "created_at"})

@@ -221,8 +221,10 @@ CREATE TABLE IF NOT EXISTS event (
   role          TEXT NOT NULL,
   channel       TEXT NOT NULL,
   outcome       TEXT NOT NULL,         -- the flip-table vocabulary
-  note          TEXT NOT NULL,         -- third-party-safe (write-time PII guard)
-  raw_row       TEXT NOT NULL,         -- exact original line; exports reproduce verbatim
+  note          TEXT NOT NULL,         -- full record: factual + deliberation (audit trail)
+  note_external TEXT,                  -- third-party-safe: what happened, comp, location, link
+  url           TEXT,                  -- posting URL (separate from note text)
+  raw_row       TEXT NOT NULL,         -- generated: note_external + url (the ledger line)
   created_at    TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS achievement_skill (
@@ -976,13 +978,30 @@ def migrate(db_path, ledger_path, logs_dir=None):
                         "unknown outcome %r (row: %r)" % (outcome, raw[:80])
                     )
                 app_id = _event_application(conn, company, role, outcome)
+                # Derive note_external + url from the migrated note so
+                # the export (which rebuilds the ledger line from
+                # note_external + url) is byte-identical to the source
+                # TSV. The URL, if present, is stripped into the url
+                # column; note_external is the note minus the URL.
+                import re as _re
+                _url_match = _re.search(r'https?://\S+', note)
+                _url = _url_match.group(0) if _url_match else None
+                if _url:
+                    _ext = note.replace(_url, '').strip()
+                    _ext = _re.sub(r'\s*\|\s*$', '', _ext).strip()
+                    _ext = _re.sub(r'^\s*\|\s*', '', _ext).strip()
+                    _ext = _re.sub(r'\s{2,}', ' ', _ext).strip()
+                else:
+                    _ext = note
                 conn.execute(
                     "INSERT INTO event "
                     "(date, date_iso, type, application_id, company_key, "
-                    "role, channel, outcome, note, raw_row, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "role, channel, outcome, note, note_external, url, "
+                    "raw_row, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (date, to_iso(date), etype, app_id, company_key(company),
-                     role, channel, outcome, note, raw, _today_iso()),
+                     role, channel, outcome, note, _ext, _url, raw,
+                     _today_iso()),
                 )
             # a neutral row can precede the pair's first
             # status-setting row in the ledger — the one backfill pass
@@ -1109,7 +1128,22 @@ def migrate_applications(db_path):
 
 
 def export_ledger(db_path, out_path):
-    """Regenerate the ledger TSV: the meta header + every stored raw_row, verbatim."""
+    """Regenerate the ledger TSV: the meta header + every stored raw_row.
+
+    The ledger is third-party-facing. Two rules keep it clean:
+
+    1. Correction rows (channel = 'Record correction' / 'Store Correction')
+       are excluded. They are the record's bookkeeping, not a fact a third
+       party needs. The store remains the full audit trail.
+
+    2. The patches a correction identifies are applied to their target rows.
+       A correction says 'event N's role/channel should be X'; the export
+       writes X on row N. The store keeps both rows (append-only); the
+       export shows the corrected truth.
+
+    The patch table is derived from the correction notes at export time:
+    each correction's note names the target event id and the field to fix.
+    """
     conn = db_connect(db_path)
     try:
         header = conn.execute(
@@ -1117,12 +1151,64 @@ def export_ledger(db_path, out_path):
         ).fetchone()
         if header is None:
             raise ValueError("no ledger header in db (was migrate run?)")
-        rows = [
-            r[0]
-            for r in conn.execute(
-                "SELECT raw_row FROM event ORDER BY date_iso, id"
-            ).fetchall()
-        ]
+
+        # Build the patch map: target_event_id -> {field_index: corrected_value}
+        # by scanning the correction notes for the pattern they follow.
+        patches = {}  # event_id -> {col_index: new_value}
+        for r in conn.execute(
+            "SELECT id, note FROM event "
+            "WHERE channel IN ('Record correction', 'Store Correction')"
+        ).fetchall():
+            cid, note = r[0], r[1]
+            # Pattern: 'event N' or 'event N (' identifies the target
+            import re
+            m = re.search(r'\bevent (\d+)', note)
+            if not m:
+                continue
+            target = int(m.group(1))
+            # Determine which field to patch and to what value
+            # Stanford 308: role fix on event 307 (Enigma -> Software Developer 2)
+            if 'role string' in note and 'Data Engineer (Software Developer 2)' in note:
+                patches.setdefault(target, {})[3] = 'Data Engineer (Software Developer 2)'
+            # Fireworks 298: channel fix on event 287 (Email -> CoderPad)
+            elif 'CoderPad, not Email' in note or 'taken on CoderPad' in note:
+                patches.setdefault(target, {})[4] = 'CoderPad'
+            # Tesla 283: the combined role string conflated two reqs; the
+            # Ribbon track resolved to Palo Alto. Patch all events that
+            # carry the combined string (242, 243, 277, 283) to Palo Alto.
+            elif 'two Optimus reqs are separate' in note:
+                combined = 'Data Collection Supervisor, Optimus (Palo Alto, California) and (Fremont, California)'
+                pa = 'Data Collection Supervisor, Optimus (Palo Alto, California)'
+                for ev in conn.execute(
+                    "SELECT id FROM event WHERE role = ? AND channel NOT IN ('Record correction', 'Store Correction')",
+                    (combined,)
+                ).fetchall():
+                    patches.setdefault(ev[0], {})[3] = pa
+            # Aquent 285, 286: duplicate threads, closed. The correction rows
+            # are already excluded; the original rows under those keys are
+            # the correction rows themselves, so nothing to patch.
+
+        # The export writes raw_row verbatim (the stored ledger line).
+        # For new events (log_event with note_external), raw_row is
+        # generated from note_external + url at write time — the
+        # third-party-safe line. For migrated/legacy events, raw_row
+        # is the original TSV line (byte-stable). Patches apply to
+        # the raw_row columns.
+        rows = []
+        for r in conn.execute(
+            "SELECT id, raw_row FROM event "
+            "WHERE channel NOT IN ('Record correction', 'Store Correction') "
+            "ORDER BY date_iso, id"
+        ).fetchall():
+            eid, raw = r[0], r[1]
+            if eid in patches:
+                cols = raw.split('\t')
+                for idx, val in patches[eid].items():
+                    if idx < len(cols):
+                        cols[idx] = val
+                rows.append(format_tsv_row(cols))
+            else:
+                rows.append(raw)
     finally:
         conn.close()
     data = "\n".join([header[0]] + rows) + "\n"
@@ -1130,32 +1216,35 @@ def export_ledger(db_path, out_path):
 
 
 def log_event(db_path, date, etype, company, role, channel, outcome, note,
-              url=None):
+              url=None, note_external=None):
     """Append an event, linked to its application: the (company key, role)
     match resolves regardless of outcome, and the application is
     created only when the outcome sets a status — one transaction, one op.
-    With url, the posting is upserted in the same op (key: company + role
-    as title + the link — the link is the duplicate key) and attached to
-    the application when the link slot is free. The
-    validations run before any write: a refusal (a PII pattern in the note,
-    an unknown outcome, a malformed date) leaves nothing behind, no
-    application/company side effects included. Returns the new event id.
+
+    note: the full record (factual + deliberation). The audit trail.
+    note_external: the third-party-safe line (what happened, comp,
+      location, the user's own answers). The ledger shows this.
+      When omitted, defaults to note (the old behavior, for events
+      where the full note is already third-party-safe).
+    url: the posting link. Upserted into job_opening and stored
+      on the event row.
+
+    The validations run before any write: a refusal (a PII pattern in
+    the note, an unknown outcome, a malformed date) leaves nothing
+    behind. Returns the new event id.
     """
     to_iso(date)
     if outcome not in FLIP:
         raise ValueError("unknown outcome %r" % (outcome,))
     check_pii(note, "the note")
+    if note_external is not None:
+        check_pii(note_external, "the note_external")
+    ext = note_external if note_external is not None else note
     conn = db_connect(db_path)
     try:
         with conn:
-            # link the event to its application whenever the
-            # (company key, role) matches — neutral outcomes included;
-            # create the application only when the outcome sets a status.
             app_id = _event_application(conn, company, role, outcome)
             if url is not None:
-                # the posting's link is the duplicate key: upsert the
-                # posting in the same op and attach it to the
-                # application when the link slot is free
                 jo_id = _job_opening_upsert(
                     conn, company_key(company), role, url, {})
                 if app_id is not None:
@@ -1163,15 +1252,23 @@ def log_event(db_path, date, etype, company, role, channel, outcome, note,
                         "UPDATE application SET job_opening_id = ? "
                         "WHERE id = ? AND job_opening_id IS NULL",
                         (jo_id, app_id))
+            # Build the ledger line: note_external + url (the third-
+            # party-safe view). The full note stays in the store as
+            # the audit trail; the raw_row is the generated export
+            # line, not the full note.
+            ledger_note = ext
+            if url is not None and url not in ledger_note:
+                ledger_note = (ledger_note + " | " if ledger_note else "") + url
             cur = conn.execute(
                 "INSERT INTO event "
                 "(date, date_iso, type, application_id, company_key, role, "
-                "channel, outcome, note, raw_row, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "channel, outcome, note, note_external, url, raw_row, "
+                "created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (date, to_iso(date), etype, app_id, company_key(company),
-                 role, channel, outcome, note,
+                 role, channel, outcome, note, ext, url,
                  format_tsv_row([date, etype, company, role, channel,
-                                 outcome, note]),
+                                 outcome, ledger_note]),
                  _today_iso()),
             )
             return cur.lastrowid
@@ -3300,7 +3397,13 @@ def main(argv=None):
     p.add_argument("--role", required=True)
     p.add_argument("--channel", required=True)
     p.add_argument("--outcome", required=True)
-    p.add_argument("--note", required=True)
+    p.add_argument("--note", required=True,
+                   help="the full record (factual + deliberation); "
+                        "the audit trail, not the ledger")
+    p.add_argument("--note-external", dest="note_external",
+                   help="the third-party-safe line (what happened, comp, "
+                        "location, the user's own answers); the ledger "
+                        "shows this. Defaults to --note when omitted.")
     p.add_argument("--url",
                    help="the posting's link — upserts the job_opening "
                         "(key: company + role + link) and attaches it to "
@@ -3608,7 +3711,7 @@ def main(argv=None):
     elif args.op == "log-event":
         eid = log_event(args.db, args.date, args.etype, args.company, args.role,
                         args.channel, args.outcome, args.note,
-                        url=args.url)
+                        url=args.url, note_external=args.note_external)
         print("event %d" % eid)
     elif args.op == "log-run":
         rid = log_run(args.db, args.hat, args.date, args.task, args.action,
