@@ -26,7 +26,8 @@ class TestStatusLastActivity(unittest.TestCase):
     def row(self):
         rows = store.status(self.db, company=COMPANY)
         self.assertEqual(len(rows), 1)
-        return rows[0]
+        c, r, st, sd, req, url, applied, le, ad, at, ao = rows[0]
+        return (c, r, st, sd, req, le, ad, at, ao)
 
     def test_last_activity_is_most_recent_event_any_kind(self):
         # The shape: outreach, a status-setting invite, then a neutral

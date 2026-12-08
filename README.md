@@ -208,6 +208,14 @@ Each class got a fix in the shape of the class. The connection now arms the busy
 
 The concurrent-open stress test that reproduced the crash passes; the orphaned events are linked with the ledger export byte-identical to before the repair; and the contract's own example plan executes as written. A record that survives its own writers, and a contract a cold session can run on the first read, is the proof.
 
+### 14. Resolving the pre-check at the posting, not the title
+
+The pre-check could see the name and the title of every application, but not the address of the posting behind it. The data was in the store — the event's link, the posting's link, both attached — but the read the pre-check fired never printed either, so a same-title posting at the same company read as a new application, and the confirmation that is really the user's call (is this the same position?) never happened: the agent decided from the title, and the user had to catch the duplicate.
+
+The read now carries the confirmation line: the posting's url and the applied date(s) ride the same status op the pre-check already fires. And the rule names the step the read enables — whenever a live application's role matches the new posting's role, the agent pushes the prior thread to the user (company, role, url, applied date(s)) and holds until the user says whether it is the same position. A title match is not a posting match; the user confirms on their end, at the URL level, in every case.
+
+The suite gates the line: single application, no-url, re-apply with two dates, and the legacy attached-posting shape.
+
 ### Where it stands today
 
 The system is built on a small set of governing principles:

@@ -36,7 +36,7 @@ class TestApplicationStatus(unittest.TestCase):
                if r[0] == "Acme" and r[1] == "Data Pipeline Engineer"][0]
         self.assertEqual(row[2], "rejected")
         self.assertEqual(row[3], "3/5/2026")
-        self.assertEqual(row[5], 7)
+        self.assertEqual(row[7], 7)
 
     def test_req_derived_from_status_setting_notes(self):
         by_pair = {(c, r): req for c, r, s, sd, req, le, *_act in
@@ -70,7 +70,7 @@ class TestApplicationStatus(unittest.TestCase):
         row = [r for r in rows
                if r[0] == "Globex" and r[1] == "New Role"][0]
         self.assertIsNone(row[2])
-        self.assertIsNone(row[5])
+        self.assertIsNone(row[7])
         live = store.status(self.db, live=True)
         self.assertIn(("Globex", "New Role"), {(c, r) for c, r, *rest in live})
 

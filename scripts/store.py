@@ -1577,16 +1577,21 @@ def export_claim(db_path, date_from, date_to, out_path=None):
 
 def status(db_path, company=None, live=False):
     """Application states: (company, role, status, status_date, req,
-    last_event_id, activity_date, activity_type, activity_outcome) in
-    application-id order. The status is derived (the view over the
-    application's events) from status-setting events only; status_date is
-    the as-recorded date of the last status-setting event (None when it
-    has none); req is the first 'req #?digits' among the application's
-    status-setting events in (date_iso, id) order (the v1 derivation).
-    The activity triple is the as-recorded date, type, and outcome of
-    the newest event of any kind — neutral included (None when it has
-    none). --live excludes rejected / closed; a NULL status passes
-    --live."""
+    url, applied_dates, last_event_id, activity_date, activity_type,
+    activity_outcome) in application-id order. The status is derived
+    (the view over the application's events) from status-setting events
+    only; status_date is the as-recorded date of the last status-setting
+    event (None when it has none); req is the first 'req #?digits' among
+    the application's status-setting events in (date_iso, id) order (the
+    v1 derivation). url is the application's as-recorded link — the
+    newest event url, else the attached posting's link (None when
+    neither); applied_dates is the as-recorded dates of the
+    application's 'Application Submitted' events, comma-joined (the
+    same-role pre-check's confirmation line: what to show the user so
+    they can confirm the new posting is not this one). The activity
+    triple is the as-recorded date, type, and outcome of the newest event
+    of any kind — neutral included (None when it has none). --live
+    excludes rejected / closed; a NULL status passes --live."""
     conn = db_connect(db_path)
     try:
         rows = conn.execute(
@@ -1608,13 +1613,41 @@ def status(db_path, company=None, live=False):
             m = REQ_RE.search(note)
             if m:
                 reqs[aid] = m.group(1)
+        applied = {}
+        for aid, date in conn.execute(
+                "SELECT application_id, date FROM event "
+                "WHERE outcome = 'Application Submitted' "
+                "AND application_id IS NOT NULL "
+                "ORDER BY application_id, date_iso, id"):
+            applied.setdefault(aid, []).append(date)
+        # The application's as-recorded link: the newest event url that
+        # carried one (any kind, in date order), else the attached
+        # posting's link (the legacy shape: a submission logged before
+        # the --url field, the posting attached later by the typed
+        # upsert). A second submission on the same thread (the
+        # same-role re-post) carries the new link on its event — the
+        # attachment slot holds the first link (the attach-when-free
+        # rule), so the confirmation line shows the link the user most
+        # recently confirmed on this thread, with both dates. The older
+        # link stays on its event row.
+        event_urls = {}
+        for aid, url in conn.execute(
+                "SELECT application_id, url FROM event "
+                "WHERE url IS NOT NULL AND application_id IS NOT NULL "
+                "ORDER BY application_id, date_iso, id"):
+            event_urls[aid] = url
+        attached_urls = {aid: url for aid, url in conn.execute(
+            "SELECT a.id, jo.url FROM application a "
+            "JOIN job_opening jo ON jo.id = a.job_opening_id")}
         out = []
         for aid, comp, role, st, le, ae, at, ao in rows:
             if company and comp.lower() != company.lower():
                 continue
             if live and st in ("rejected", "closed"):
                 continue
-            out.append((comp, role, st, dates.get(le), reqs.get(aid), le,
+            url = event_urls.get(aid) or attached_urls.get(aid)
+            out.append((comp, role, st, dates.get(le), reqs.get(aid), url,
+                        ",".join(applied.get(aid, [])), le,
                         dates.get(ae), at, ao))
         return out
     finally:
@@ -3746,11 +3779,13 @@ def main(argv=None):
         print("wrote %s" % (args.out,))
     elif args.op == "status":
         rows = status(args.db, company=args.company, live=args.live)
-        print("company\trole\tstatus\tstatus_date\treq\tlast_activity")
-        for company, role, st, sd, req, _le, ad, at, ao in rows:
+        print("company\trole\tstatus\tstatus_date\treq\turl\tapplied_dates"
+              "\tlast_activity")
+        for company, role, st, sd, req, url, applied, _le, ad, at, ao in rows:
             act = ("%s %s/%s" % (ad, at, ao)) if ad else ""
-            print("%s\t%s\t%s\t%s\t%s\t%s"
-                  % (company, role, st, sd, req or "", act))
+            print("%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s"
+                  % (company, role, st, sd, req or "", url or "",
+                     applied, act))
         if args.company and not rows:
             near = near_companies(args.db, args.company)
             if near:
