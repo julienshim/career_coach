@@ -31,7 +31,7 @@ class TestStatusUrls(unittest.TestCase):
         return rows[0]
 
     def test_single_application_url_and_dates(self):
-        store.log_event(self.db, "3/2/2026", "Job Application", COMPANY,
+        store.log_event(self.db, "3/2/2026", "Application", COMPANY,
                         ROLE, "Company Portal", "Application Submitted",
                         "submitted", url=URL_A)
         (comp, role, st, sd, req, url, applied, _le, _ad, _at, _ao) = \
@@ -44,7 +44,7 @@ class TestStatusUrls(unittest.TestCase):
         # The legacy shape: a submission logged before the --url field
         # (no event url) with the posting attached later by the typed
         # upsert. The confirmation line still shows the link.
-        store.log_event(self.db, "3/2/2026", "Job Application", COMPANY,
+        store.log_event(self.db, "3/2/2026", "Application", COMPANY,
                         ROLE, "Company Portal", "Application Submitted",
                         "submitted, no link on file")
         jo_id = store.upsert_job_opening(
@@ -56,7 +56,7 @@ class TestStatusUrls(unittest.TestCase):
         self.assertEqual(row[6], "3/2/2026")
 
     def test_no_url_prints_empty_and_dates_still_shown(self):
-        store.log_event(self.db, "3/2/2026", "Job Application", COMPANY,
+        store.log_event(self.db, "3/2/2026", "Application", COMPANY,
                         ROLE, "Company Portal", "Application Submitted",
                         "submitted, no link on file")
         row = self.row()
@@ -66,12 +66,12 @@ class TestStatusUrls(unittest.TestCase):
     def test_reapply_dates_accumulate_in_order(self):
         # Two submissions on the same thread (rejected in between): the
         # confirmation line shows both dates, oldest first.
-        store.log_event(self.db, "3/2/2026", "Job Application", COMPANY,
+        store.log_event(self.db, "3/2/2026", "Application", COMPANY,
                         ROLE, "Company Portal", "Application Submitted",
                         "first submission", url=URL_A)
-        store.log_event(self.db, "3/9/2026", "Job Application", COMPANY,
+        store.log_event(self.db, "3/9/2026", "Application", COMPANY,
                         ROLE, "Email", "Not Selected", "no longer moving")
-        store.log_event(self.db, "3/20/2026", "Job Application", COMPANY,
+        store.log_event(self.db, "3/20/2026", "Application", COMPANY,
                         ROLE, "Company Portal", "Application Submitted",
                         "re-apply", url=URL_B)
         row = self.row()
@@ -83,12 +83,12 @@ class TestStatusUrls(unittest.TestCase):
         self.assertEqual(row[2], "submitted")  # the re-apply flipped it
 
     def test_neutral_events_do_not_count_as_applied(self):
-        store.log_event(self.db, "3/2/2026", "Job Application", COMPANY,
+        store.log_event(self.db, "3/2/2026", "Application", COMPANY,
                         ROLE, "Company Portal", "Application Submitted",
                         "submitted", url=URL_A)
         store.log_event(self.db, "3/4/2026", "Outreach", COMPANY, ROLE,
                         "Email", "Outreach", "touch")
-        store.log_event(self.db, "3/5/2026", "Profile Updated", COMPANY,
+        store.log_event(self.db, "3/5/2026", "Materials", COMPANY,
                         ROLE, "Email", "Profile Updated", "updated")
         row = self.row()
         self.assertEqual(row[6], "3/2/2026")

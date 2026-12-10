@@ -93,7 +93,7 @@ class TestLogEventWithUrl(unittest.TestCase):
 
     def test_submission_with_url_upserts_and_attaches(self):
         store.log_event(
-            self.db, "3/1/2026", "Job Application", "Acme",
+            self.db, "3/1/2026", "Application", "Acme",
             "Data Engineer", "Company Portal", "Application Submitted",
             "portal", url="https://acme.example/jobs/1001")
         conn = store.db_connect(self.db)
@@ -113,7 +113,7 @@ class TestLogEventWithUrl(unittest.TestCase):
 
     def test_same_url_later_event_no_duplicate_posting(self):
         store.log_event(
-            self.db, "3/1/2026", "Job Application", "Acme",
+            self.db, "3/1/2026", "Application", "Acme",
             "Data Engineer", "Company Portal", "Application Submitted",
             "portal", url="https://acme.example/jobs/1001")
         store.log_event(
@@ -133,7 +133,7 @@ class TestLogEventWithUrl(unittest.TestCase):
 
     def test_event_without_url_creates_no_posting(self):
         store.log_event(
-            self.db, "3/1/2026", "Job Application", "Acme",
+            self.db, "3/1/2026", "Application", "Acme",
             "Data Engineer", "Company Portal", "Application Submitted",
             "portal")
         self.assertEqual(self.rows("job_opening"), [])

@@ -57,7 +57,7 @@ class TestBackfillInterviews(unittest.TestCase):
         self.assertIn("assessment", store.INTERVIEW_KINDS)
 
     def test_interview_op_accepts_assessment_kind(self):
-        self.ev("3/1/2026", "Job Application", "Acme", "Data Engineer",
+        self.ev("3/1/2026", "Application", "Acme", "Data Engineer",
                 "Company Portal", "Application Submitted", "applied")
         conn = store.db_connect(self.db)
         try:
@@ -76,7 +76,7 @@ class TestBackfillInterviews(unittest.TestCase):
         # The interview subparser's --kind choices come from
         # INTERVIEW_KINDS; parse the real command line end to end and
         # drive it against the fixture db (a rejected kind would exit 2).
-        self.ev("3/1/2026", "Job Application", "Acme", "Data Engineer",
+        self.ev("3/1/2026", "Application", "Acme", "Data Engineer",
                 "Company Portal", "Application Submitted", "applied")
         conn = store.db_connect(self.db)
         try:
@@ -96,7 +96,7 @@ class TestBackfillInterviews(unittest.TestCase):
     # -- the round derivation ---------------------------------------------
 
     def test_two_events_scheduled_then_held_one_round(self):
-        self.ev("3/1/2026", "Job Application", "Acme", "Data Engineer",
+        self.ev("3/1/2026", "Application", "Acme", "Data Engineer",
                 "Company Portal", "Application Submitted", "applied")
         self.ev("3/2/2026", "Interview", "Acme", "Data Engineer",
                 "Video", "Interview Scheduled", "screen set")
@@ -115,7 +115,7 @@ class TestBackfillInterviews(unittest.TestCase):
         # The Not Selected (failed) event ends the round that was held —
         # a rejection is the round's outcome, not a new round (only a
         # held/passed event following a terminal round starts one).
-        self.ev("3/1/2026", "Job Application", "Acme", "Data Engineer",
+        self.ev("3/1/2026", "Application", "Acme", "Data Engineer",
                 "Company Portal", "Application Submitted", "applied")
         self.ev("3/3/2026", "Interview", "Acme", "Data Engineer",
                 "Video", "Interview Held", "held")
@@ -129,10 +129,10 @@ class TestBackfillInterviews(unittest.TestCase):
         self.assertEqual(rows[0]["status"], "failed")
 
     def test_assessment_event_other_outcome_is_a_round(self):
-        self.ev("3/1/2026", "Job Application", "Acme", "Data Engineer",
+        self.ev("3/1/2026", "Application", "Acme", "Data Engineer",
                 "Company Portal", "Application Submitted", "applied")
-        self.ev("3/4/2026", "Assessment", "Acme", "Data Engineer",
-                "Email", "Other", "SQL assessment part 1 of 2 completed")
+        self.ev("3/4/2026", "Interview", "Acme", "Data Engineer",
+                "Assessment", "Other", "SQL assessment part 1 of 2 completed")
         res = store.backfill_interviews(self.db)
         self.assertEqual(res, {"created": 1, "updated": 0, "skipped": 0})
         rows = self.interview_rows()
@@ -141,7 +141,7 @@ class TestBackfillInterviews(unittest.TestCase):
         self.assertEqual(rows[0]["status"], "held")
 
     def test_outreach_event_creates_no_round(self):
-        self.ev("3/1/2026", "Job Application", "Acme", "Data Engineer",
+        self.ev("3/1/2026", "Application", "Acme", "Data Engineer",
                 "Company Portal", "Application Submitted", "applied")
         self.ev("3/2/2026", "Interview", "Acme", "Data Engineer",
                 "Email", "Outreach", "reach out")
@@ -150,7 +150,7 @@ class TestBackfillInterviews(unittest.TestCase):
         self.assertEqual(self.interview_rows(), [])
 
     def test_second_run_creates_nothing(self):
-        self.ev("3/1/2026", "Job Application", "Acme", "Data Engineer",
+        self.ev("3/1/2026", "Application", "Acme", "Data Engineer",
                 "Company Portal", "Application Submitted", "applied")
         self.ev("3/2/2026", "Interview", "Acme", "Data Engineer",
                 "Video", "Interview Scheduled", "screen set")
@@ -168,7 +168,7 @@ class TestBackfillInterviews(unittest.TestCase):
     def test_rerun_after_status_change_converges_by_update(self):
         # A live hat run moved the round forward (set-interview); the
         # re-run must converge (update), not refuse.
-        self.ev("3/1/2026", "Job Application", "Acme", "Data Engineer",
+        self.ev("3/1/2026", "Application", "Acme", "Data Engineer",
                 "Company Portal", "Application Submitted", "applied")
         self.ev("3/2/2026", "Interview", "Acme", "Data Engineer",
                 "Video", "Interview Scheduled", "screen set")
@@ -192,7 +192,7 @@ class TestBackfillInterviews(unittest.TestCase):
         # (terminal) follows a round already at a terminal state (held),
         # so a new round begins. The scheduled event in between attaches
         # to round 1 without changing its state.
-        self.ev("3/1/2026", "Job Application", "Acme", "Data Engineer",
+        self.ev("3/1/2026", "Application", "Acme", "Data Engineer",
                 "Company Portal", "Application Submitted", "applied")
         self.ev("3/2/2026", "Interview", "Acme", "Data Engineer",
                 "Video", "Interview Held", "round 1 held")
@@ -221,7 +221,7 @@ class TestBackfillInterviews(unittest.TestCase):
         # Held: the invites/reschedules attach to the current round, a new
         # round begins only when a terminal-state event follows a round
         # that already reached a terminal state.
-        self.ev("3/1/2026", "Job Application", "Acme", "Data Engineer",
+        self.ev("3/1/2026", "Application", "Acme", "Data Engineer",
                 "Company Portal", "Application Submitted", "applied")
         self.ev("3/2/2026", "Interview", "Acme", "Data Engineer",
                 "Email", "Interview Invited", "round offered")
@@ -242,7 +242,7 @@ class TestBackfillInterviews(unittest.TestCase):
     # -- invariants ---------------------------------------------------------
 
     def test_ledger_export_byte_stable(self):
-        self.ev("3/1/2026", "Job Application", "Acme", "Data Engineer",
+        self.ev("3/1/2026", "Application", "Acme", "Data Engineer",
                 "Company Portal", "Application Submitted", "applied")
         self.ev("3/2/2026", "Interview", "Acme", "Data Engineer",
                 "Video", "Interview Scheduled", "screen set")
@@ -256,7 +256,7 @@ class TestBackfillInterviews(unittest.TestCase):
         self.assertEqual(self.ledger.read_bytes(), before)
 
     def test_cli_prints_json_counts(self):
-        self.ev("3/1/2026", "Job Application", "Acme", "Data Engineer",
+        self.ev("3/1/2026", "Application", "Acme", "Data Engineer",
                 "Company Portal", "Application Submitted", "applied")
         self.ev("3/2/2026", "Interview", "Acme", "Data Engineer",
                 "Video", "Interview Scheduled", "screen set")

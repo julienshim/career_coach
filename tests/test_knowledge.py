@@ -113,7 +113,7 @@ class TestSchema(unittest.TestCase):
         conn.execute(
             "INSERT INTO events (date, date_iso, type, company, role, channel, "
             "outcome, note, raw_row) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            ("1/2/2026", "2026-01-02", "Job Application", "Acme", "Data Engineer",
+            ("1/2/2026", "2026-01-02", "Application", "Acme", "Data Engineer",
              "Company Portal", "Application Submitted", "synthetic", "raw"))
         conn.commit()
         conn.close()

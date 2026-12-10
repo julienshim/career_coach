@@ -100,7 +100,7 @@ class TestConcurrentOpens(unittest.TestCase):
         # three parallel log-event calls (distinct companies) — all
         # three land, no lost write.
         def one(company):
-            store.log_event(self.db, "3/10/2026", "Job Application",
+            store.log_event(self.db, "3/10/2026", "Application",
                             company, "Role", "Company Portal",
                             "Application Submitted", "portal")
         with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:

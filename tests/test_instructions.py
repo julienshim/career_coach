@@ -121,7 +121,7 @@ class TestInstructions(unittest.TestCase):
     def test_application_scope_shape(self):
         # the Phase-1 workhorse: an application-scoped directive pointed at
         # a live application (created by the status-setting event)
-        store.log_event(self.db, "11/17/2026", "Job Application", "Acme",
+        store.log_event(self.db, "11/17/2026", "Application", "Acme",
                         "Data Engineer", "Company Portal",
                         "Application Submitted", "synthetic")
         aid = self.conn.execute("SELECT id FROM application ORDER BY id"
@@ -152,10 +152,10 @@ class TestWorkingSet(unittest.TestCase):
         # Three applications: live A (submitted), live B (submitted),
         # rejected C (submitted, then not selected).
         for role in ("Role A", "Role B", "Role C"):
-            store.log_event(self.db, "11/10/2026", "Job Application", "Acme",
+            store.log_event(self.db, "11/10/2026", "Application", "Acme",
                             role, "Company Portal", "Application Submitted",
                             "synthetic")
-        store.log_event(self.db, "11/15/2026", "Follow-up", "Acme", "Role C",
+        store.log_event(self.db, "11/15/2026", "Outreach", "Acme", "Role C",
                         "Email", "Not Selected", "synthetic")
         self.aA = self.conn.execute(
             "SELECT id FROM application WHERE role = 'Role A'").fetchone()[0]
@@ -293,10 +293,10 @@ class TestWorkingSetDrift(unittest.TestCase):
         # Applications: live A (submitted), rejected C (submitted, not
         # selected)
         for role in ("Role A", "Role C"):
-            store.log_event(self.db, "11/10/2026", "Job Application", "Acme",
+            store.log_event(self.db, "11/10/2026", "Application", "Acme",
                             role, "Company Portal", "Application Submitted",
                             "synthetic")
-        store.log_event(self.db, "11/15/2026", "Follow-up", "Acme", "Role C",
+        store.log_event(self.db, "11/15/2026", "Outreach", "Acme", "Role C",
                         "Email", "Not Selected", "synthetic")
         self.aA = self.conn.execute(
             "SELECT id FROM application WHERE role = 'Role A'").fetchone()[0]

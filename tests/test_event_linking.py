@@ -23,7 +23,7 @@ class TestNeutralEventLinking(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.db = pathlib.Path(self.tmp.name) / "t.db"
         store.log_event(
-            self.db, "3/1/2026", "Job Application", "Acme",
+            self.db, "3/1/2026", "Application", "Acme",
             "Data Pipeline Engineer", "Company Portal",
             "Application Submitted", "portal")
 
@@ -103,7 +103,7 @@ class TestRepairOp(unittest.TestCase):
             self.db, "3/10/2026", "Outreach", "Orphaneer",
             "Data Engineer", "Email", "Outreach", "intro")
         store.log_event(
-            self.db, "3/11/2026", "Job Application", "Orphaneer",
+            self.db, "3/11/2026", "Application", "Orphaneer",
             "Data Engineer", "Company Portal",
             "Application Submitted", "portal")
         conn = store.db_connect(self.db)

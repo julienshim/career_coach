@@ -45,7 +45,7 @@ HEADER = "Date\tType\tCompany/Contact\tRole\tMethod\tStage/Outcome\tNote"
 
 # (date, type, company, role, channel, outcome, note)
 EVENTS = [
-    ("3/1/2026", "Job Application", "Acme", "Data Pipeline Engineer",
+    ("3/1/2026", "Application", "Acme", "Data Pipeline Engineer",
      "Company Portal", "Application Submitted", "portal, req #1001"),
     ("3/5/2026", "Interview", "Acme", "Data Pipeline Engineer",
      "Email", "Not Selected", "no"),
@@ -53,7 +53,7 @@ EVENTS = [
      "LinkedIn", "Outreach", "hi"),
     ("3/3/2026", "Profile", "n/a", "n/a",
      "n/a", "Profile Updated", "updated"),
-    ("3/2/2026", "Job Application", "Initech", "Data Engineer",
+    ("3/2/2026", "Application", "Initech", "Data Engineer",
      "Company Portal", "Application Submitted", "portal"),
 ]
 
@@ -203,11 +203,23 @@ class TestMigrateApplications(unittest.TestCase):
         header = conn.execute(
             "SELECT value FROM meta WHERE key = 'ledger_header'"
         ).fetchone()[0]
-        expected = "\n".join([header] + legacy_raw_rows(conn)) + "\n"
+        # The export renders the Activity Type column (index 1) as the EDD
+        # phrase; every other cell is byte-identical to the legacy raw rows.
+        import scripts.store as s
+        expected_rows = []
+        for raw in legacy_raw_rows(conn):
+            cols = raw.split("\t")
+            if len(cols) > 1:
+                bucket = cols[1]
+                if bucket not in s.TYPE_PHRASE:
+                    bucket = s.TYPE_NORMALIZE.get(bucket, bucket)
+                cols[1] = s.TYPE_PHRASE.get(bucket, bucket)
+            expected_rows.append("\t".join(cols))
         conn.close()
         store.migrate_applications(self.db)
         out = pathlib.Path(self.tmp.name) / "ledger.tsv"
         store.export_ledger(self.db, out)
+        expected = "\n".join([header] + expected_rows) + "\n"
         self.assertEqual(out.read_bytes().decode("utf-8"), expected)
 
     def test_cli_output_shape(self):

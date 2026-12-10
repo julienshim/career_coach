@@ -57,7 +57,7 @@ class TestAssessmentConventionBehavior(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_completed_assessment_flips_and_retrieves(self):
-        store.log_event(self.db, "3/10/2026", "Job Application",
+        store.log_event(self.db, "3/10/2026", "Application",
                         "Acme", "Data Analytics Engineer",
                         "Company Portal", "Application Submitted",
                         "portal")

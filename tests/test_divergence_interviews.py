@@ -27,7 +27,7 @@ class TestDivergenceInterviews(unittest.TestCase):
         self.hubs.mkdir(parents=True)
         (self.hubs / "README.md").write_text(
             "**Live state (3/5/2026)** — round 1 held\n", encoding="utf-8")
-        self.ev("3/1/2026", "Job Application", "Acme", "Data Engineer",
+        self.ev("3/1/2026", "Application", "Acme", "Data Engineer",
                 "Company Portal", "Application Submitted", "applied")
 
     def tearDown(self):
@@ -72,8 +72,8 @@ class TestDivergenceInterviews(unittest.TestCase):
         self.assertEqual(self.interview_findings(), [])
 
     def test_assessment_type_other_outcome_is_a_round(self):
-        self.ev("3/2/2026", "Assessment", "Acme", "Data Engineer",
-                "Email", "Other", "SQL assessment completed")
+        self.ev("3/2/2026", "Interview", "Acme", "Data Engineer",
+                "Assessment", "Other", "SQL assessment completed")
         findings = self.interview_findings()
         self.assertEqual(len(findings), 1)
         self.assertIn("Acme", findings[0])

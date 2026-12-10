@@ -57,19 +57,44 @@ class TestMigrate(unittest.TestCase):
             lines.pop()
         self.assertEqual(stored, lines[1:])
 
-    def test_export_ledger_byte_identical(self):
-        # The file-level byte-identity pin: the export reproduces the
-        # stored raw rows verbatim, in (date_iso, id) order.
+    def test_export_ledger_preserves_rows(self):
+        # The file-level pin: the export reproduces the stored raw rows in
+        # (date_iso, id) order, with the Activity Type column (index 1)
+        # rendered as the EDD phrase (TYPE_NORMALIZE -> TYPE_PHRASE).
+        # Every other cell is byte-identical to the stored raw_row.
+        import scripts.store as s
         store.migrate(self.db, helpers.FIXTURES / "ledger_fixture.tsv")
+        conn = store.db_connect(self.db)
+        raws = [r[0] for r in conn.execute(
+            "SELECT raw_row FROM event "
+            "WHERE channel NOT IN ('Record correction','Store Correction') "
+            "ORDER BY date_iso, id").fetchall()]
+        header = conn.execute(
+            "SELECT value FROM meta WHERE key='ledger_header'").fetchone()[0]
+        conn.close()
         out = pathlib.Path(self.tmp.name) / "out.tsv"
         store.export_ledger(self.db, out)
-        self.assertEqual(out.read_bytes(), (helpers.FIXTURES / "ledger_fixture.tsv").read_bytes())
+        exported = out.read_text().splitlines()
+        self.assertEqual(exported[0], header)
+        self.assertEqual(len(exported) - 1, len(raws))
+        # The export writes each row through format_tsv_row (cells split on
+        # tab, re-quoted on write). So: split the stored raw_row into cells,
+        # replace only the Activity Type cell (index 1) with the phrase,
+        # and re-join through format_tsv_row — the result must equal the
+        # exported line byte for byte. Every other cell is untouched.
+        for raw, e in zip(raws, exported[1:]):
+            cells = raw.split("\t")
+            bucket = cells[1]
+            if bucket not in s.TYPE_PHRASE:
+                bucket = s.TYPE_NORMALIZE.get(bucket, bucket)
+            cells[1] = s.TYPE_PHRASE.get(bucket, bucket)
+            self.assertEqual(store.format_tsv_row(cells), e)
 
     def test_export_ledger_orders_backdated_event_by_date(self):
         store.migrate(self.db, helpers.FIXTURES / "ledger_fixture.tsv")
         # a late-confirmed event: dated 3/9, logged after the 3/10 and 3/11 rows
         store.log_event(
-            self.db, "3/9/2026", "Job Application", "Globex", "Data Engineer",
+            self.db, "3/9/2026", "Application", "Globex", "Data Engineer",
             "Company Portal", "Application Submitted", "late-confirmed submission",
         )
         out = pathlib.Path(self.tmp.name) / "backdated.tsv"

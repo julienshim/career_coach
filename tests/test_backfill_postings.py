@@ -34,7 +34,7 @@ class TestBackfillPostings(unittest.TestCase):
 
     def submit(self, date, company, role, note):
         store.log_event(
-            self.db, date, "Job Application", company, role,
+            self.db, date, "Application", company, role,
             "Company Portal", "Application Submitted", note)
 
     def rows(self, table):

@@ -70,7 +70,7 @@ def seed_fixture(db):
         conn.close()
     # the event row goes through the op (it auto-creates the application
     # for the pair; company 'Acme' exists from the raw seed above)
-    store.log_event(db, "3/1/2026", "Job Application", "Acme",
+    store.log_event(db, "3/1/2026", "Application", "Acme",
                     "Data Engineer", "Company Portal",
                     "Application Submitted",
                     "portal; pipeline backpressure tuning noted")

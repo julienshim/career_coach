@@ -372,6 +372,54 @@ FLIP = {
     "Other": None,
 }
 
+# The closed type vocabulary. log_event refuses anything outside it.
+TYPE_ENUM = {
+    "Application",  # applied to a job
+    "Interview",    # interviewed / took a work-related assessment
+    "Outreach",     # contacted a person (employer, recruiter, referral, colleague) about a job
+    "Materials",    # updated resume / portfolio / profile / public surfaces
+    "Search",       # searched for jobs / built or ran job-search tooling
+    "Claim",        # EDD / benefits-claim admin
+    "Other",        # deliberate catch-all; should be rare
+}
+
+# Backfill map: existing smeared type string -> bucket. Keys are EXACT
+# stored values (case-sensitive). Every distinct type in the current db
+# has exactly one entry; a type absent here is a refusal in normalize,
+# never a silent passthrough.
+TYPE_NORMALIZE = {
+    "Job Application":            "Application",
+    "Interview":                  "Interview",
+    "Interview Invitation":       "Interview",
+    "Assessment":                 "Interview",
+    "Networking/Outreach":        "Outreach",
+    "Outreach":                   "Outreach",
+    "Recruiter Follow-up":        "Outreach",
+    "Profile Update":             "Materials",
+    "Resume Update":              "Materials",
+    "Portfolio":                  "Materials",
+    "Portfolio & LinkedIn Updates": "Materials",
+    "Job Search Tool Dev":        "Search",
+    "Career Mapping":             "Search",
+    "UI Claim Filing & Employment End": "Claim",
+    "Other":                      "Other",
+}
+
+# Export phrase: bucket -> plain EDD-activity phrase for the ledger's
+# "Activity Type" column. The export reads the (now clean) bucket and
+# renders the phrase; a row still carrying a pre-migration smeared value
+# falls back to TYPE_NORMALIZE then to the raw value (defensive, should
+# not occur post-migration).
+TYPE_PHRASE = {
+    "Application": "Applied for a job",
+    "Interview":   "Interviewed / took a work-related assessment",
+    "Outreach":    "Contacted someone about a job",
+    "Materials":   "Updated resume / portfolio / profile",
+    "Search":      "Searched for jobs / job-search tooling",
+    "Claim":       "Benefits-claim activity",
+    "Other":       "Other job-search activity",
+}
+
 def _status_view_sql():
     """The v_application_status view, generated from FLIP (the single source
     of truth for the flip table). Last status-setting event in
@@ -701,6 +749,70 @@ def repair(db_path):
         conn.close()
 
 
+def normalize_types(db_path):
+    """One-shot: rewrite event.type (and the raw_row Activity Type cell,
+    index 1) onto the TYPE_ENUM buckets using TYPE_NORMALIZE. In-place
+    correction of the type label only — date, company, role, channel,
+    outcome, note, note_external, and url are untouched; the raw_row's
+    other cells are preserved byte-for-byte. Fails closed: any stored
+    type with no mapping entry is refused (named) before anything is
+    written. Idempotent — a second run updates 0 rows. Returns
+    {updated, skipped, refused}."""
+    conn = db_connect(db_path)
+    try:
+        distinct = [r[0] for r in conn.execute(
+            "SELECT DISTINCT type FROM event").fetchall()]
+        # A value already on a bucket is clean. A value that is neither a
+        # bucket nor a known smeared key is unmapped (fails closed).
+        unmapped = [t for t in distinct
+                    if t not in TYPE_ENUM and t not in TYPE_NORMALIZE]
+        if unmapped:
+            raise ValueError(
+                "normalize-types: unmapped type(s) %s — add them to "
+                "TYPE_NORMALIZE before re-running" % unmapped)
+        # Rows whose type is not already its own mapping target are dirty.
+        # Bucket values map to themselves (no rewrite).
+        dirty = {t for t in distinct
+                 if t in TYPE_NORMALIZE and TYPE_NORMALIZE[t] != t}
+        if not dirty:
+            total = conn.execute("SELECT COUNT(*) FROM event").fetchone()[0]
+            return {"updated": 0, "skipped": total, "refused": []}
+        updated = 0
+        with conn:
+            for old in sorted(dirty):
+                new = TYPE_NORMALIZE[old]
+                # Capture the affected row ids BEFORE the update (an update
+                # to type=new would otherwise make them unselectable by the
+                # old value, and a re-read by type=new would pull in rows
+                # from a different smear key that maps to the same bucket).
+                ids = [r[0] for r in conn.execute(
+                    "SELECT id FROM event WHERE type = ?", (old,)).fetchall()]
+                if not ids:
+                    continue
+                cur = conn.execute(
+                    "UPDATE event SET type = ? WHERE type = ?", (new, old))
+                updated += cur.rowcount
+                # Rewrite the Activity Type cell (index 1) of raw_row for
+                # exactly the rows just changed, preserving every other
+                # cell byte-for-byte. Keyed on id, not on the (now shared)
+                # target type, so a same-bucket collision can never touch a
+                # row that belongs to a different smear key.
+                for (rid, rr) in conn.execute(
+                        "SELECT id, raw_row FROM event WHERE id IN (%s)"
+                        % ",".join("?" * len(ids)), ids).fetchall():
+                    cells = rr.split("\t")
+                    if len(cells) > 1 and cells[1] == old:
+                        cells[1] = new
+                        conn.execute(
+                            "UPDATE event SET raw_row = ? WHERE id = ?",
+                            ("\t".join(cells), rid))
+        total = conn.execute("SELECT COUNT(*) FROM event").fetchone()[0]
+        skipped = total - updated
+        return {"updated": updated, "skipped": skipped, "refused": []}
+    finally:
+        conn.close()
+
+
 SUBMISSION_OUTCOME = "Application Submitted"
 POSTING_URL_RE = re.compile(r"https?://[^\s|,;)]+")
 
@@ -770,18 +882,20 @@ def backfill_postings(db_path):
 
 # ---- Round derivation (the backfill-interviews predicate) -------------------
 # The shared predicate: is this event a round-state event? It is the same
-# test the divergence scan uses (the two can't drift apart). Skip iff the
-# outcome is 'Outreach', or the outcome is 'Other' AND the type is
-# 'Interview' (an Assessment-type event with outcome 'Other' is still a
-# round — instruction 12: assessments are interview steps, and the
-# pre-ruling pattern logged some as Other).
+# test the divergence scan uses (the two can't drift apart). A round-state
+# event has type 'Interview' and an outcome that is not 'Outreach'. The
+# 'Other' outcome is a round ONLY when the channel is 'Assessment' — that
+# is the one shape (type Interview, channel Assessment, outcome Other) that
+# derives a held assessment round (the precision, e.g. "part 1 of 2 done",
+# lives in the note); a non-Assessment channel with outcome 'Other' is not
+# a round.
 
-def _is_round_event(etype, outcome):
-    if etype not in ("Interview", "Assessment"):
+def _is_round_event(etype, outcome, channel):
+    if etype != "Interview":
         return False
     if outcome == "Outreach":
         return False
-    if outcome == "Other" and etype == "Interview":
+    if outcome == "Other" and channel != "Assessment":
         return False
     return True
 
@@ -808,13 +922,14 @@ ROUND_TERMINAL_STATUSES = ("held", "passed", "failed")
 
 
 def _round_kind(etype, channel, outcome):
-    """The round's kind from the event's type / channel / outcome:
-    type Assessment -> assessment; channel Coderbyte / CoderPad, or
-    type/outcome containing 'AI Voice' -> ai_voice; channel Phone ->
-    recruiter; default -> technical (the channel is the medium, not the
-    kind — the backfill uses a conservative default; the hat can refine
-    when it logs the round live)."""
-    if etype == "Assessment":
+    """The round's kind from the event's channel / outcome: channel
+    Assessment -> assessment (the one shape that derives a held assessment
+    round); channel Coderbyte / CoderPad, or type/outcome containing
+    'AI Voice' -> ai_voice; channel Phone -> recruiter; default ->
+    technical (the channel is the medium, not the kind — the backfill uses
+    a conservative default; the hat can refine when it logs the round
+    live)."""
+    if channel == "Assessment":
         return "assessment"
     if channel in ("Coderbyte", "CoderPad"):
         return "ai_voice"
@@ -825,12 +940,12 @@ def _round_kind(etype, channel, outcome):
     return "technical"
 
 
-def _round_status(etype, outcome):
-    """The event's mapped round status; 'Other' (Assessment only) is held
-    (the note carries the completion precision); anything else not in the
-    map is pending (the safe default)."""
+def _round_status(etype, outcome, channel):
+    """The event's mapped round status; 'Other' (channel Assessment only)
+    is held (the note carries the completion precision); anything else
+    not in the map is pending (the safe default)."""
     if outcome == "Other":
-        return "held" if etype == "Assessment" else "pending"
+        return "held" if channel == "Assessment" else "pending"
     return ROUND_STATUS_MAP.get(outcome, "pending")
 
 
@@ -875,9 +990,9 @@ def backfill_interviews(db_path):
                     "ORDER BY date_iso, id", (app_id,)).fetchall()
                 rounds = []  # per round: [kind, status, scheduled_at]
                 for etype, channel, outcome, date_iso in events:
-                    if not _is_round_event(etype, outcome):
+                    if not _is_round_event(etype, outcome, channel):
                         continue
-                    st = _round_status(etype, outcome)
+                    st = _round_status(etype, outcome, channel)
                     if not rounds:
                         # the first round-state event for the
                         # application: round 1 begins.
@@ -1201,14 +1316,18 @@ def export_ledger(db_path, out_path):
             "ORDER BY date_iso, id"
         ).fetchall():
             eid, raw = r[0], r[1]
+            cols = raw.split('\t')
             if eid in patches:
-                cols = raw.split('\t')
                 for idx, val in patches[eid].items():
                     if idx < len(cols):
                         cols[idx] = val
-                rows.append(format_tsv_row(cols))
-            else:
-                rows.append(raw)
+            # Render the Activity Type column (index 1) as the EDD phrase.
+            if len(cols) > 1:
+                bucket = cols[1]
+                if bucket not in TYPE_PHRASE:
+                    bucket = TYPE_NORMALIZE.get(bucket, bucket)
+                cols[1] = TYPE_PHRASE.get(bucket, bucket)
+            rows.append(format_tsv_row(cols))
     finally:
         conn.close()
     data = "\n".join([header[0]] + rows) + "\n"
@@ -1236,6 +1355,10 @@ def log_event(db_path, date, etype, company, role, channel, outcome, note,
     to_iso(date)
     if outcome not in FLIP:
         raise ValueError("unknown outcome %r" % (outcome,))
+    if etype not in TYPE_ENUM:
+        raise ValueError(
+            "unknown type %r — use one of %s; activity detail goes in "
+            "--note, not --type" % (etype, ", ".join(sorted(TYPE_ENUM))))
     check_pii(note, "the note")
     if note_external is not None:
         check_pii(note_external, "the note_external")
@@ -1514,18 +1637,18 @@ def divergence(db_path, qa_path, cast_path, hubs_dir=None):
     # _is_round_event predicate is shared with the backfill so the two
     # can't drift apart: the same event set the backfill derives its
     # rounds from — the type filter is the predicate's own type test
-    # (its first clause, pre-computed for SQL), the application_id IS
-    # NOT NULL filter is the backfill's, and the outcome clause is
-    # applied row by row below, exactly as the backfill applies it.
-    # (Pre-migration fixtures carry legacy-type rows such as 'Interview
-    # Invitation' linked to no application — not rounds by either
-    # measure.)
+    # (type = 'Interview', pre-computed for SQL), the application_id IS
+    # NOT NULL filter is the backfill's, and the outcome + channel clauses
+    # are applied row by row below, exactly as the backfill applies them.
+    # (A row that is type 'Interview' with outcome 'Other' and a
+    # non-Assessment channel is not a round — the channel clause in
+    # _is_round_event excludes it.)
     conn = db_connect(db_path)
     try:
         round_apps = conn.execute(
-            "SELECT application_id, company_key, type, outcome FROM event "
-            "WHERE application_id IS NOT NULL AND type IN "
-            "('Interview', 'Assessment')"
+            "SELECT application_id, company_key, type, outcome, channel "
+            "FROM event WHERE application_id IS NOT NULL AND type = "
+            "'Interview'"
         ).fetchall()
         with_rows = {
             app_id for (app_id,) in conn.execute(
@@ -1535,8 +1658,8 @@ def divergence(db_path, qa_path, cast_path, hubs_dir=None):
     finally:
         conn.close()
     round_events = {}
-    for app_id, company_key, etype, outcome in round_apps:
-        if _is_round_event(etype, outcome):
+    for app_id, company_key, etype, outcome, channel in round_apps:
+        if _is_round_event(etype, outcome, channel):
             round_events[app_id] = (company_key,
                                     round_events.get(app_id, (None, 0))[1] + 1)
     for app_id, (company_key, count) in sorted(round_events.items()):
@@ -3401,6 +3524,13 @@ def main(argv=None):
     p.add_argument("--db", required=True)
 
     p = sub.add_parser(
+        "normalize-types",
+        help="one-shot: rewrite event.type onto the TYPE_ENUM buckets "
+             "(in-place type-label correction; fails closed on an unmapped "
+             "type; idempotent)")
+    p.add_argument("--db", required=True)
+
+    p = sub.add_parser(
         "backfill-postings",
         help="one-shot: parse the pre-URL-field submission notes, upsert "
              "the postings, and attach them to the unlinked applications")
@@ -3729,6 +3859,10 @@ def main(argv=None):
     elif args.op == "repair":
         res = repair(args.db)
         print("linked=%d" % res["linked"])
+    elif args.op == "normalize-types":
+        res = normalize_types(args.db)
+        print("updated=%d skipped=%d refused=%s"
+              % (res["updated"], res["skipped"], res["refused"]))
     elif args.op == "backfill-postings":
         res = backfill_postings(args.db)
         print(json.dumps(res))

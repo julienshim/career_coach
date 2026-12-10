@@ -28,7 +28,7 @@ class TestCompanyCase(unittest.TestCase):
         self.tmp.cleanup()
 
     def submit(self, company=COMPANY):
-        store.log_event(self.db, "3/1/2026", "Job Application", company,
+        store.log_event(self.db, "3/1/2026", "Application", company,
                         ROLE, "Company Portal", "Application Submitted",
                         "submitted via portal")
 
