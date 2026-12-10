@@ -25,11 +25,12 @@
 1. **Bootstrap (first publication only).** A fresh `git init` means clean history — no sensitive commits to rewrite. If a history exists, step 6 audits it.
 2. **Classify.** Every area: public (the mechanism), private (the instance), or review-required. A filename never decides; the content does.
 3. **Verify the boundary.** `.gitignore` excludes `instance/`, and `git ls-files` confirms nothing private is already tracked — gitignore does not untrack tracked files; `git rm --cached` stops tracking without deleting the local copy.
-4. **Scan the public side.** Names, comp, codenames, local paths, contact details, in every tracked file. Absence of a pattern match is not proof of safety; inspect what the patterns miss.
-5. **Publication scope.** Branch, remote, exactly what the push sends (commits, tags, refs). If the target cannot be established safely, ask — do not guess.
-6. **History.** Reachable history for previously committed private content, including deleted and renamed files.
-7. **Remediate, then re-audit.** A change being made is not evidence it worked. Repeat the relevant checks on the final state.
-8. **Verdict.** READY FOR HUMAN REVIEW / BLOCKED / INCOMPLETE. Stop. The push happens only on explicit human approval.
+4. **Scan the public side.** Names, comp, codenames, local paths, contact details, in every tracked file. Absence of a pattern match is not proof of safety; inspect what the patterns miss. The scan also catches **dated user-provenance stamps** — a `user ruling M/D`, `user read M/D`, or a `M/D/YYYY` date adjacent to a ruling/read noun in a tracked mechanism file (hat, standard, README, CHANGELOG body, a test). The changelog's version headers (`## YYYY.M.D.N`) are exempt — the changelog is the dated change record; a stamp in a hat or standard body is not. The test is the stranger: a tracked file is clean when a stranger could read it and find no user, no date, no name — the mechanism, not the diary.
+5. **The changelog is present.** A commit that modifies `scripts/store.py` (the mechanism's op layer) must modify `CHANGELOG.md` in the same commit — the changelog is the mechanism's "what changed and why" record, and a store change that skips it leaves a cold session with an incomplete picture of the mechanism. A pure test-only commit (no `store.py` change) or a pure docs commit is exempt. The check is mechanical: `git diff --name-only` of the commit, presence of `store.py` and absence of `CHANGELOG.md` is a finding.
+6. **Publication scope.** Branch, remote, exactly what the push sends (commits, tags, refs). If the target cannot be established safely, ask — do not guess.
+7. **History.** Reachable history for previously committed private content, including deleted and renamed files. A run-log row or a commit message that names a commit hash is a reference to the git state: verify each named hash is still reachable from HEAD (`git merge-base --is-ancestor <hash> HEAD`). A hash that is not an ancestor — orphaned by a reset, a rebase, or a branch deletion — is a dead reference: the record names a state that no longer exists, and a cold session that follows it finds it gone.
+8. **Remediate, then re-audit.** A change being made is not evidence it worked. Repeat the relevant checks on the final state.
+9. **Verdict.** READY FOR HUMAN REVIEW / BLOCKED / INCOMPLETE. Stop. The push happens only on explicit human approval.
 
 Local tools only (git, shell, local scripts); repository contents never leave the machine.
 
