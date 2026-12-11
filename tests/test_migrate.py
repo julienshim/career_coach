@@ -66,9 +66,7 @@ class TestMigrate(unittest.TestCase):
         store.migrate(self.db, helpers.FIXTURES / "ledger_fixture.tsv")
         conn = store.db_connect(self.db)
         raws = [r[0] for r in conn.execute(
-            "SELECT raw_row FROM event "
-            "WHERE channel NOT IN ('Record correction','Store Correction') "
-            "ORDER BY date_iso, id").fetchall()]
+            "SELECT raw_row FROM event ORDER BY date_iso, id").fetchall()]
         header = conn.execute(
             "SELECT value FROM meta WHERE key='ledger_header'").fetchone()[0]
         conn.close()

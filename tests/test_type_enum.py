@@ -174,9 +174,3 @@ class TestLedgerTypePhrase(unittest.TestCase):
             at = cols[1]
             # The Activity Type column is a phrase from TYPE_PHRASE, never a raw token.
             self.assertIn(at, set(store.TYPE_PHRASE.values()))
-
-    def test_correction_rows_still_excluded(self):
-        # Pre-existing behavior: correction rows are not in the export.
-        text = self.out.read_text()
-        self.assertNotIn("Record correction", text)
-        self.assertNotIn("Store Correction", text)

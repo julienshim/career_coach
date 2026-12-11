@@ -1245,19 +1245,11 @@ def migrate_applications(db_path):
 def export_ledger(db_path, out_path):
     """Regenerate the ledger TSV: the meta header + every stored raw_row.
 
-    The ledger is third-party-facing. Two rules keep it clean:
-
-    1. Correction rows (channel = 'Record correction' / 'Store Correction')
-       are excluded. They are the record's bookkeeping, not a fact a third
-       party needs. The store remains the full audit trail.
-
-    2. The patches a correction identifies are applied to their target rows.
-       A correction says 'event N's role/channel should be X'; the export
-       writes X on row N. The store keeps both rows (append-only); the
-       export shows the corrected truth.
-
-    The patch table is derived from the correction notes at export time:
-    each correction's note names the target event id and the field to fix.
+    The ledger is third-party-facing and reads the rows as they are. A wrong
+    row is fixed by editing it (update_event) or deleting it (delete_event) —
+    the way a spreadsheet cell is fixed — not by appending a correction row
+    the export has to special-case. The audit trail is the db commit + the
+    run log, not an in-db pile of correction rows.
     """
     conn = db_connect(db_path)
     try:
@@ -1267,60 +1259,17 @@ def export_ledger(db_path, out_path):
         if header is None:
             raise ValueError("no ledger header in db (was migrate run?)")
 
-        # Build the patch map: target_event_id -> {field_index: corrected_value}
-        # by scanning the correction notes for the pattern they follow.
-        patches = {}  # event_id -> {col_index: new_value}
-        for r in conn.execute(
-            "SELECT id, note FROM event "
-            "WHERE channel IN ('Record correction', 'Store Correction')"
-        ).fetchall():
-            cid, note = r[0], r[1]
-            # Pattern: 'event N' or 'event N (' identifies the target
-            import re
-            m = re.search(r'\bevent (\d+)', note)
-            if not m:
-                continue
-            target = int(m.group(1))
-            # Determine which field to patch and to what value
-            # Stanford 308: role fix on event 307 (Enigma -> Software Developer 2)
-            if 'role string' in note and 'Data Engineer (Software Developer 2)' in note:
-                patches.setdefault(target, {})[3] = 'Data Engineer (Software Developer 2)'
-            # Fireworks 298: channel fix on event 287 (Email -> CoderPad)
-            elif 'CoderPad, not Email' in note or 'taken on CoderPad' in note:
-                patches.setdefault(target, {})[4] = 'CoderPad'
-            # Tesla 283: the combined role string conflated two reqs; the
-            # Ribbon track resolved to Palo Alto. Patch all events that
-            # carry the combined string (242, 243, 277, 283) to Palo Alto.
-            elif 'two Optimus reqs are separate' in note:
-                combined = 'Data Collection Supervisor, Optimus (Palo Alto, California) and (Fremont, California)'
-                pa = 'Data Collection Supervisor, Optimus (Palo Alto, California)'
-                for ev in conn.execute(
-                    "SELECT id FROM event WHERE role = ? AND channel NOT IN ('Record correction', 'Store Correction')",
-                    (combined,)
-                ).fetchall():
-                    patches.setdefault(ev[0], {})[3] = pa
-            # Aquent 285, 286: duplicate threads, closed. The correction rows
-            # are already excluded; the original rows under those keys are
-            # the correction rows themselves, so nothing to patch.
-
-        # The export writes raw_row verbatim (the stored ledger line).
-        # For new events (log_event with note_external), raw_row is
-        # generated from note_external + url at write time — the
-        # third-party-safe line. For migrated/legacy events, raw_row
-        # is the original TSV line (byte-stable). Patches apply to
-        # the raw_row columns.
+        # The export writes raw_row verbatim (the stored ledger line). For
+        # new events (log_event / update_event with note_external), raw_row
+        # is generated from note_external + url — the third-party-safe line.
+        # For migrated/legacy events, raw_row is the original TSV line
+        # (byte-stable). A wrong row is fixed by editing the row, not by a
+        # correction row, so there is nothing to special-case here.
         rows = []
-        for r in conn.execute(
-            "SELECT id, raw_row FROM event "
-            "WHERE channel NOT IN ('Record correction', 'Store Correction') "
-            "ORDER BY date_iso, id"
+        for _eid, raw in conn.execute(
+            "SELECT id, raw_row FROM event ORDER BY date_iso, id"
         ).fetchall():
-            eid, raw = r[0], r[1]
             cols = raw.split('\t')
-            if eid in patches:
-                for idx, val in patches[eid].items():
-                    if idx < len(cols):
-                        cols[idx] = val
             # Render the Activity Type column (index 1) as the EDD phrase.
             if len(cols) > 1:
                 bucket = cols[1]
@@ -1397,6 +1346,132 @@ def log_event(db_path, date, etype, company, role, channel, outcome, note,
             return cur.lastrowid
     finally:
         conn.close()
+
+
+def update_event(db_path, event_id, date=None, etype=None, company=None,
+                 role=None, channel=None, outcome=None, note=None,
+                 note_external=None, url=None):
+    """Edit an event row in place — only the fields named (None = untouched).
+
+    The real-world fix for a wrong row: set the cell right, the way a
+    spreadsheet cell is set, instead of appending a correction row. The
+    audit trail is the db commit + the run log, not an in-db pile.
+
+    The validations run on the NEW values before any write (a refusal
+    leaves the row untouched): a PII pattern in a new note/note_external,
+    an outcome not in FLIP, a type not in TYPE_ENUM, a malformed date.
+    raw_row is rebuilt from the (possibly new) note_external + url, the way
+    log_event builds it — so the ledger shows the edited value directly, no
+    correction row, no directive, no flag.
+
+    Returns the list of field names actually changed (empty = nothing to do).
+    """
+    # Resolve the current row first (a missing id is a refusal, not a no-op).
+    conn = db_connect(db_path)
+    try:
+        cur = conn.execute(
+            "SELECT date, type, company_key, role, channel, outcome, note, "
+            "note_external, url FROM event WHERE id=?", (event_id,))
+        row = cur.fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        raise ValueError("no event with id %d" % (event_id,))
+    (cur_date, cur_type, cur_company, cur_role, cur_channel,
+     cur_outcome, cur_note, cur_note_ext, cur_url) = row
+
+    # The new values (None = keep the current).
+    new_date = date if date is not None else cur_date
+    new_type = etype if etype is not None else cur_type
+    new_company = company if company is not None else cur_company
+    new_role = role if role is not None else cur_role
+    new_channel = channel if channel is not None else cur_channel
+    new_outcome = outcome if outcome is not None else cur_outcome
+    new_note = note if note is not None else cur_note
+    new_note_ext = (note_external if note_external is not None
+                    else cur_note_ext)
+    new_url = url if url is not None else cur_url
+
+    # Validate the new values (refuse before any write).
+    to_iso(new_date)
+    if new_outcome not in FLIP:
+        raise ValueError("unknown outcome %r" % (new_outcome,))
+    if new_type not in TYPE_ENUM:
+        raise ValueError(
+            "unknown type %r — use one of %s; activity detail goes in the "
+            "note, not the type" % (new_type, ", ".join(sorted(TYPE_ENUM))))
+    check_pii(new_note, "the note")
+    if new_note_ext is not None:
+        check_pii(new_note_ext, "the note_external")
+
+    # Which fields actually changed (drives the return + the write).
+    changed = []
+    if new_date != cur_date:
+        changed.append("date")
+    if new_type != cur_type:
+        changed.append("type")
+    if new_company != cur_company:
+        changed.append("company")
+    if new_role != cur_role:
+        changed.append("role")
+    if new_channel != cur_channel:
+        changed.append("channel")
+    if new_outcome != cur_outcome:
+        changed.append("outcome")
+    if new_note != cur_note:
+        changed.append("note")
+    if new_note_ext != cur_note_ext:
+        changed.append("note_external")
+    if new_url != cur_url:
+        changed.append("url")
+    if not changed:
+        return []
+
+    # Rebuild raw_row from note_external + url (the third-party-safe line),
+    # the way log_event builds it.
+    ledger_note = new_note_ext if new_note_ext is not None else new_note
+    if new_url is not None and new_url not in ledger_note:
+        ledger_note = (ledger_note + " | " if ledger_note else "") + new_url
+
+    conn = db_connect(db_path)
+    try:
+        with conn:
+            conn.execute(
+                "UPDATE event SET date=?, date_iso=?, type=?, company_key=?,"
+                " role=?, channel=?, outcome=?, note=?, note_external=?, "
+                "url=?, raw_row=? WHERE id=?",
+                (new_date, to_iso(new_date), new_type, new_company,
+                 new_role, new_channel, new_outcome, new_note, new_note_ext,
+                 new_url,
+                 format_tsv_row([new_date, new_type, new_company, new_role,
+                                 new_channel, new_outcome, ledger_note]),
+                 event_id))
+    finally:
+        conn.close()
+    return changed
+
+
+def delete_event(db_path, event_id):
+    """Remove an event row. The real-world fix when a row should not exist
+    (a duplicate, a mis-logged event): delete it, the way you'd delete a
+    spreadsheet row, instead of appending a "this is a duplicate" correction
+    row. The audit trail is the db commit + the run log.
+
+    Returns the deleted row's (id, date, company_key, role) so the caller can
+    log what was removed. Refuses (nothing written) if the id does not exist.
+    """
+    conn = db_connect(db_path)
+    try:
+        with conn:
+            row = conn.execute(
+                "SELECT id, date, company_key, role FROM event WHERE id=?",
+                (event_id,)).fetchone()
+            if row is None:
+                raise ValueError("no event with id %d" % (event_id,))
+            conn.execute("DELETE FROM event WHERE id=?", (event_id,))
+    finally:
+        conn.close()
+    return tuple(row)
 
 
 def log_run(db_path, hat, date, task, action, decision, next_field):
@@ -3572,6 +3647,25 @@ def main(argv=None):
                         "(key: company + role + link) and attaches it to "
                         "the application in the same op")
 
+    p = sub.add_parser(
+        "update-event",
+        help="edit an event row in place (only the fields named); the real "
+             "fix for a wrong row — set the cell right instead of appending "
+             "a correction row")
+    p.add_argument("--db", required=True)
+    p.add_argument("--id", required=True, type=int, dest="event_id")
+    for f in ("date", "type", "company", "role", "channel", "outcome",
+              "note", "note_external", "url"):
+        p.add_argument("--" + f.replace("_", "-"), dest=f)
+
+    p = sub.add_parser(
+        "delete-event",
+        help="remove an event row (a duplicate, a mis-logged event) — the "
+             "real-world fix instead of a 'this is a duplicate' correction "
+             "row")
+    p.add_argument("--db", required=True)
+    p.add_argument("--id", required=True, type=int, dest="event_id")
+
     p = sub.add_parser("log-run", help="append a hat log row")
     p.add_argument("--db", required=True)
     p.add_argument("--hat", required=True)
@@ -3880,6 +3974,19 @@ def main(argv=None):
                         args.channel, args.outcome, args.note,
                         url=args.url, note_external=args.note_external)
         print("event %d" % eid)
+    elif args.op == "update-event":
+        changed = update_event(
+            args.db, args.event_id, date=getattr(args, "date"),
+            etype=getattr(args, "type"), company=getattr(args, "company"),
+            role=getattr(args, "role"), channel=getattr(args, "channel"),
+            outcome=getattr(args, "outcome"), note=getattr(args, "note"),
+            note_external=getattr(args, "note_external"),
+            url=getattr(args, "url"))
+        print("changed %s" % (",".join(changed) if changed else "(none)"))
+    elif args.op == "delete-event":
+        deleted = delete_event(args.db, args.event_id)
+        print("deleted event %d (%s, %s, %s)"
+              % (deleted[0], deleted[1], deleted[2], deleted[3]))
     elif args.op == "log-run":
         rid = log_run(args.db, args.hat, args.date, args.task, args.action,
                       args.decision, args.next_field)
