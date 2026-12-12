@@ -1630,13 +1630,17 @@ def divergence(db_path, qa_path, cast_path, hubs_dir=None):
     status view). Returns drift descriptions (empty = clean); the CLI exits
     non-zero on drift.
 
-    v1 checks:
+    Checks:
       1. QA presence — every company with >=1 Application Submitted event has
          a '## ' section naming it in the QA file.
       2. Hub recency — for each advanced application whose company has
          <hubs>/<company>/README.md, the hub's '**Live state (M/D/YYYY)**'
          date >= the application's status date. A missing hub is not drift
-         (a round may not be live yet); a stale or malformed hub is.
+         for a live application (a round may not be live yet); a stale or
+         malformed hub is. A missing hub for a rejected/closed application
+         that HAD a round is drift (the round's teardown is owed). A
+         no-round auto-reject has no material (the fit-gap goes to the
+         store's event note), so a missing hub there is not drift.
       3. Cast naming — every advanced/rejected/closed application's company
          is named in the cast file.
       4. Interview rows — every application with one or more round-state events (the
@@ -1685,13 +1689,40 @@ def divergence(db_path, qa_path, cast_path, hubs_dir=None):
         if not any(_names_match(company, n) for n in cast_names):
             drift.append("cast: %r not named" % (company,))
 
-    # 2. Hub recency
+    # 2. Hub recency (tightened: a missing hub is drift for a rejected/closed
+    # application that HAD a round — the round's teardown (the hub's live-state
+    # + the standard-answer distillation) is owed. A no-round auto-reject has
+    # no material (the fit-gap goes to the store's event note), so a missing
+    # hub there is not drift. A missing hub for a live application is not
+    # drift — a round may not be live yet.)
     if hubs_dir is not None:
         hubs_dir = pathlib.Path(hubs_dir)
+        # The applications that had a round-state event (the same predicate
+        # the interview check uses): a hub is only owed for these.
+        round_companies = set()
+        conn2 = db_connect(db_path)
+        try:
+            for (app_id, company_key, etype, outcome, channel) in conn2.execute(
+                    "SELECT application_id, company_key, type, outcome, channel "
+                    "FROM event WHERE application_id IS NOT NULL AND type = "
+                    "'Interview'"):
+                if _is_round_event(etype, outcome, channel):
+                    round_companies.add(company_key)
+        finally:
+            conn2.close()
         for company, role, st, sd_iso, le in apps:
+            readme = hubs_dir / company / "README.md"
+            if st in ("rejected", "closed"):
+                # A closed application that had a round must have a hub
+                # (the live-state pointer + the teardown record). Missing =
+                # drift. A no-round close has no material — not drift.
+                if not readme.exists() and company in round_companies:
+                    drift.append(
+                        "hub: %s (status %s, had a round) has no hub "
+                        "README.md" % (company, st))
+                continue
             if st != "advanced":
                 continue
-            readme = hubs_dir / company / "README.md"
             if not readme.exists():
                 continue
             m = LIVE_STATE_RE.search(readme.read_text(encoding="utf-8"))
