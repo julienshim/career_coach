@@ -4,27 +4,21 @@
 
 A career coach built around the person, not just the job search.
 
-Career Coach turns a person’s work history, code, and own words into a persistent career profile. It uses that context to manage the job search: identifying relevant roles, preparing applications, supporting interview prep, and tracking progress.
-
-Each search adds to the last. Experience, skills, and goals carry forward as a person’s priorities and circumstances change. **The system is consistent; the context is personal.**
+Career Coach turns a person's work history, code, and own words into a persistent career profile. The job search runs on that context: identifying relevant roles, preparing applications, supporting interview prep, and tracking progress. Each search adds to the last. Experience, skills, and goals carry forward as a person's priorities and circumstances change. The system is consistent; the context is personal.
 
 ## Why I built this
 
 I've tried building versions of this before. The idea is to make career guidance more accessible to people who keep the tech industry running behind the scenes: the people who label data, train AI models, moderate content, and do the contract and outsourced work that makes it all possible.
 
-One estimate that stuck with me is that data collection, preparation, and annotation can account for around 80% of the time in an AI project. A 2024 typology of AI data work traces this figure to industry research. It's not a measure of how many people work behind the scenes, but it highlights just how much human effort goes into building what eventually looks automated.
+Data collection, preparation, and annotation can account for around 80% of the time in an AI project. A 2024 typology of AI data work traces the figure to industry research. It is not a measure of how many people work behind the scenes; it is the share of human effort that goes into building what eventually looks automated.
 
-Earlier versions of this idea never quite came together. As AI models became more capable and accessible, the vision started to feel more achievable. Not solved, but closer.
+Earlier versions of this idea never quite came together; as AI models became more capable and accessible, the vision became achievable.
 
-The limitations still matter. AI can't fully understand someone's circumstances or workplace dynamics, and it can get things wrong. There's also a contradiction I'm still working through: the people this project aims to help may be the least likely to have access to the tools, hardware, or technical knowledge needed to use it.
+The limitations still matter. AI can't fully understand someone's circumstances or workplace dynamics, and it can get things wrong. There's also a contradiction I'm still working through: the people this project aims to help may be the least likely to have access to the tools, hardware, or technical knowledge needed to use it. Building something useful is one challenge. Making it genuinely accessible is another, and I haven't figured that part out yet.
 
-Building something useful is one challenge. Making it genuinely accessible is another, and I haven't figured that part out yet.
+The goal is to help people recognize their skills, articulate their experience, and find paths forward, especially if they lack a mentor, a professional network, or someone in their corner. I don't expect a career coach to solve every problem at work. It can offer a starting point for people who might otherwise go without guidance.
 
-The goal is to help people recognize their skills, articulate their experience, and find paths forward, especially if they lack a mentor, a professional network, or someone in their corner.
-
-I don't expect a career coach to solve every problem at work. But it can offer a starting point for people who might otherwise go without guidance.
-
-This project is dedicated to the people behind the machine, and to the idea that those who help build the future deserve opportunities within it.
+This project is dedicated to the people behind the machine: those who help build the future deserve opportunities within it.
 
 ## Further Reading
 
@@ -71,11 +65,11 @@ I wanted a single place to start, so AGENTS.md became the entry point. It select
 
 Shared rules live in standards/STANDARDS.md: the scantron, operating rules, answer voice, context-unit schemas, and the store — the data layer's system of record (the ops contract is in § The store). These belong to the mechanism, not to any particular user or instance.
 
-The mechanism defines concepts; each instance provides a MANIFEST.md that maps those concepts to actual files. This keeps the mechanism independent of any instance's layout. It knows what to look for, not where a particular instance keeps it.
+The mechanism defines concepts; each instance provides a MANIFEST.md that maps those concepts to actual files. The mechanism knows what to look for, not where a particular instance keeps it.
 
 In the reference setup the work happens in an OpenCode session. The directory holds the pieces, AGENTS.md starts the process, and the selected hat loads what it needs. Context is deliberate: the AI doesn't read everything simply because it's available.
 
-**Sessions are disposable.** A clean session—a fresh agent with an empty conversation—can reconstruct its full working context from files alone. AGENTS.md provides the entry point; the manifest and standards establish the environment; the hat's SOP defines the procedure; and the hat's last log row in the store records where work left off. The conversation is a workspace, not a record. Anything that matters is persisted at a run boundary, so a compacted or terminated session loses nothing that the files don't already hold. The next session simply resumes from the last recorded boundary.
+**Sessions are disposable.** A clean session — a fresh agent with an empty conversation — reconstructs its full working context from files alone: AGENTS.md is the entry point, the manifest and standards establish the environment, the hat's SOP defines the procedure, and the hat's last log row in the store records where work left off. The conversation is a workspace, not a record. Anything that matters is persisted at a run boundary, so a compacted or terminated session loses nothing the files don't hold. The next session resumes from the last recorded boundary.
 
 **When to close a session and start fresh:** the signs of drift and the handoff duties are in `The session boundary` below. The short version: close at a clean finish or at the first signs of drift — the state lives in the files, not the conversation.
 
@@ -104,61 +98,49 @@ What to say, and which hat picks it up:
 
 The agent-facing routing table is in `AGENTS.md`; this list is for the human.
 
-## How the System Evolved
+## How the system evolved
 
-The system evolved by addressing problems as they surfaced. Each change clarified the separation between the reusable mechanism and the user’s data, reduced duplication, and made the agent’s behavior more predictable.
+The system evolved by addressing problems as they surfaced. Most of the changes below moved a truth to one home or made a boundary explicit — which is what keeps the mechanism reusable and the agent's behavior predictable.
 
 ### 1. Separating the mechanism from the user
 
-Initially, everything lived in a single session file: progress, preferences, rules, locations, salary, limits, and decisions. This was easy to start with but difficult to maintain. Information became mixed together, and a fresh agent had no reliable way to determine what was current.
+Everything started in a single session file: progress, preferences, rules, locations, salary, limits, and decisions. It was easy to start and hard to maintain — the information mixed together, and a fresh agent had no reliable way to determine what was current.
 
-The first change was to separate the **mechanism** from the **instance**. The mechanism defines the reusable system: the entry point (`AGENTS.md`), the hats, shared standards, and registry contract. The instance holds one user’s data and preferences.
-
-This made the system reusable without carrying personal information into another user’s setup.
+The first change separated the **mechanism** from the **instance**. The mechanism defines the reusable system: the entry point (`AGENTS.md`), the hats, shared standards, and the registry contract. The instance holds one user's data and preferences. The system became reusable without carrying personal information into another user's setup.
 
 ### 2. Replacing session memory with structured records
 
-Once the separation was established, the session file was no longer necessary. Its contents moved to dedicated homes: progress to per-hat logs and the ledger, writing conventions to shared standards, file locations to the manifest, personal details to the profile, and limits to the relevant companies unit.
+Once the separation existed, the session file was no longer necessary. Its contents moved to dedicated homes: progress to per-hat logs and the ledger, writing conventions to shared standards, file locations to the manifest, personal details to the profile, and limits to the relevant companies unit.
 
-The agent now rebuilds its working context from the records relevant to each task rather than relying on a single file to remember everything.
+The agent now rebuilds its working context from the records relevant to each task, rather than relying on a single file to remember everything.
 
 ### 3. Establishing a single source of truth
 
-Distributing information across files solved the original problem but created a risk of duplication. When the same fact appears in multiple places, copies can drift apart.
+Distributing information across files solved the original problem but created a duplication risk: when the same fact appears in multiple places, the copies drift apart.
 
-The standards now define where each type of information belongs. Every durable fact has one canonical home; other files may reference it but should not maintain competing versions.
-
-The same principle applies to the system’s architecture. The registry defines the available resources, while the per-user manifest maps them to actual file locations. The mechanism works with those references rather than depending on a particular directory structure.
+The standards now define where each type of information belongs. Every durable fact has one canonical home; other files may reference it but never maintain a competing version. The same principle governs the architecture: the registry defines the available resources, the per-user manifest maps them to file locations, and the mechanism works through those references instead of depending on a particular directory structure.
 
 ### 4. Centralizing shared standards
 
-As the system grew, its writing conventions, operating rules, answer voice, and context schemas needed a consistent home. These were consolidated into a shared standards file that every hat follows.
-
-Instead of interpreting the same rules independently, each hat relies on the same definitions and focuses on its specific responsibilities.
+As the system grew, its writing conventions, operating rules, answer voice, and context schemas needed a consistent home. They consolidated into a shared standards file that every hat follows. Instead of interpreting the same rules independently, each hat relies on the same definitions and focuses on its own responsibilities.
 
 ### 5. Turning roles into procedures
 
-Role descriptions alone did not make agent behavior predictable. They explained what a hat was responsible for without necessarily defining what information to consult, what steps to follow, when to involve the user, or what changes it could make.
+Role descriptions alone did not make agent behavior predictable. They explained what a hat was responsible for without defining what information to consult, what steps to follow, when to involve the user, or what changes it could make.
 
-Each hat was therefore developed into a standard operating procedure covering its role, working perspective, required context, sequence of steps, user decision points, write permissions, and expected output.
-
-This replaced loosely defined responsibilities with an explicit process.
+Each hat became a standard operating procedure covering its role, working perspective, required context, sequence of steps, user decision points, write permissions, and expected output. Loose responsibilities became an explicit process.
 
 ### 6. Removing personal assumptions from the mechanism
 
-A later audit found user-specific details embedded in shared files, including a name, role, numerical values, employer, and project information. Anyone reusing the system could therefore inherit assumptions that did not apply to them.
+An audit found user-specific details embedded in shared files: a name, role, numerical values, employer, project information. Anyone reusing the system could inherit assumptions that did not apply to them.
 
-These details were removed from the mechanism and replaced with references to instance data. The mechanism defines what information is needed and how to retrieve it; the instance supplies the values.
+The details moved to instance data. The mechanism defines what information is needed and how to retrieve it; the instance supplies the values.
 
 ### 7. Separating personal settings from personal records
 
-The final distinction was between **what is known about the user** and **how the user wants the system to operate**.
+The final distinction was between **what is known about the user** and **how the user wants the system to operate**. Settings — salary floors, application pace, follow-up cadence — had been mixed into profiles, strategy documents, and shared standards. They are configurable preferences, not personal facts or universal rules.
 
-Previously, settings such as salary floors, application pace, and follow-up cadence were mixed into profiles, strategy documents, or shared standards. These are configurable preferences, not personal facts or universal rules.
-
-The instance now separates its records—the career map and ledger—from its tunable settings, held in a single configuration file. The mechanism reads the configuration; the user owns and controls it.
-
-The result is a system with clear boundaries: reusable behavior in the mechanism, personal records in their designated files, and user-controlled settings in one place.
+The instance now separates its records (the career map and the ledger) from its tunable settings, held in a single configuration file. The mechanism reads the configuration; the user owns and controls it. The boundaries are explicit: reusable behavior in the mechanism, personal records in their files, user-controlled settings in one place.
 
 ### 8. Giving the data layer a system of record
 
@@ -218,17 +200,17 @@ The suite gates the line: single application, no-url, re-apply with two dates, a
 
 ### Where it stands today
 
-The system is built on a small set of governing principles:
+The system stands on a small set of governing principles:
 
-- **Clear separation of responsibilities:** The mechanism defines how the product works, the config defines how it behaves for a specific person, and the records define who that person is.
-- **One authoritative home for every durable fact:** Information has a single source of truth rather than being duplicated across files.
-- **Manifest-driven file resolution:** File locations are resolved through the manifest. The paths shown in the hats are the default layout for reference; the user's manifest is authoritative.
-- **Shared standards across every hat:** Common rules live in the standards and apply consistently, regardless of which hat is active.
-- **Explicit procedures and boundaries:** Each hat follows a defined procedure with clear decision points, write boundaries, and output requirements.
-- **Purpose-built continuity:** Progress and continuity are maintained through the store — the dated events, the derived application states, the per-hat log rows — not accumulated in a catch-all session file. The text tables are its generated exports.
-- **Files as the source of state:** Sessions are disposable; the files are authoritative. A fresh agent session reconstructs its full working context starting from `AGENTS.md` (the manifest, the standards, the hat's log).
+- The mechanism defines how the product works; the config defines how it behaves for a specific person; the records define who that person is.
+- Every durable fact has one authoritative home. Files reference it; none maintains a competing version.
+- File locations resolve through the manifest. The paths shown in the hats are the default layout for reference; the user's manifest is authoritative.
+- Common rules live in the standards and apply consistently, whichever hat is active.
+- Each hat follows a defined procedure: decision points, write boundaries, output requirements.
+- Continuity runs through the store — the dated events, the derived application states, the per-hat log rows — not a catch-all session file. The text tables are its generated exports.
+- Files are the source of state; sessions are disposable. A fresh agent session reconstructs its working context from `AGENTS.md` (the manifest, the standards, the hat's log).
 
-Together, these principles are designed to keep the system coherent as it grows. New capabilities should extend the existing structure, not create competing sources of truth, blur established boundaries, or introduce additional rules for the agent to reconcile.
+New capabilities extend the existing structure: no competing sources of truth, no blurred boundaries, no new rules for the agent to reconcile.
 
 ## Where state lives
 
@@ -241,8 +223,6 @@ The data layer's system of record is the store: one database holding the dated e
 - `standards/STANDARDS.md` — the shared rules.
 
 The narrative state — what is pending at a live application, what happened in the room — stays in the dated hub files: the store holds the factual, dated record, and the hub's live state is checked against it (the `divergence` op).
-
-This separation allows the system to resume work without relying on a single session file. Each surface has a defined purpose and serves as the reference for its own category of information.
 
 ## Setup
 
@@ -267,34 +247,32 @@ Running a model locally keeps inference inside your configured environment, but 
 
 AI output is not self-verifying. A model can produce plausible reasoning, convincing tests, and code that passes every check while still being wrong. Tests written by the same model may reproduce the assumptions that led to the mistake.
 
-Evaluate the reasoning, not just the result. Challenge assumptions. Look for counterexamples. Check edge cases, failure paths, and data integrity independently. Ask what evidence would change the conclusion, and distinguish what has been verified from what merely seems likely.
+Evaluate the reasoning, not just the result: challenge the assumptions, look for counterexamples, check edge cases, failure paths, and data integrity independently. Ask what evidence would change the conclusion, and distinguish what has been verified from what merely seems likely.
 
-Evaluate the interaction, too. A model can misunderstand the task, project intentions onto the user, or become attached to an interpretation that no longer fits the evidence. When its behavior feels off, don't automatically compensate by explaining yourself more carefully. Re-examine the assumptions and the mechanisms shaping the response.
+Evaluate the interaction, too. A model can misunderstand the task, project intentions onto the user, or become attached to an interpretation that no longer fits the evidence. When its behavior feels off, don't compensate by explaining yourself more carefully — re-examine the assumptions and the mechanisms shaping the response.
 
-A passing test is evidence, not proof. A confident explanation is a hypothesis, not verification. Keep testing both the work and the reasoning that produced it.
+A passing test is evidence, not proof; a confident explanation is a hypothesis, not verification. Keep testing both the work and the reasoning that produced it.
 
 The mechanism's own tooling carries a machine-checked core: the store's test suite (`tests/`, synthetic fixtures only) runs with `python3 -m unittest discover tests` and in CI (`.github/workflows/ci.yml`). The discipline above applies to everything the AI produces that the suite cannot see.
 
 ## The session boundary
 
-A session is a working context, not a source of truth. As it grows, old assumptions, abandoned approaches, and outdated references can persist long after the underlying reality has changed. The model may remember what was true without recognizing that it no longer is.
+A session is a working context, not a source of truth. As it grows, old assumptions, abandoned approaches, and outdated references can persist long after the underlying reality has changed; the model may remember what was true without recognizing that it no longer is.
 
-The same drift can happen in its understanding of the user. A tentative inference becomes an assumed preference. An isolated reaction becomes a personality trait. A mistaken interpretation starts shaping every subsequent response. The model then reads new evidence through a projection of its own making.
+The same drift can happen in its understanding of the user: a tentative inference becomes an assumed preference, an isolated reaction becomes a personality trait, a mistaken interpretation starts shaping every subsequent response. The model then reads new evidence through a projection of its own making.
 
 Know when to stop and start fresh. Begin a new session when the task changes substantially, the context becomes cluttered, the reasoning starts to loop, or the interaction repeatedly misses the mark. Before handing off, preserve verified facts, current state, unresolved questions, and explicit constraints. Keep inferences separate from things the user has actually said.
 
-A fresh session is an opportunity to re-establish the facts, not an excuse to discard useful history. Carry forward what is supported. Reconsider what is merely assumed.
+A fresh session re-establishes the facts; it is not an excuse to discard useful history. Carry forward what is supported, reconsider what is merely assumed.
 
 ## The audit habit
 
-Drift accumulates in code, documentation, context, and the model's understanding of the user. A pointer to a file that has moved. A state marker that has aged. A decision copied into multiple documents until the versions disagree. An assumption about the user's intentions repeated until it passes for fact.
+Drift accumulates in code, documentation, context, and the model's understanding of the user: a pointer to a file that has moved, a state marker that has aged, a decision copied into multiple documents until the versions disagree, an assumption about the user's intentions repeated until it passes for fact.
 
 This is data smear, and it compounds. Each new session can inherit the residue of the last, mistaking accumulated drift for ground truth.
 
-Audit on a rhythm, not just when something feels wrong. After a large batch of changes. When the task changes direction. Before handing work to another session. Whenever the code, the reasoning, or the interaction feels off.
+Audit on a rhythm, not just when something feels wrong: after a large batch of changes, when the task changes direction, before handing work to another session, whenever the code, the reasoning, or the interaction feels off.
 
-Check claims against the repository. Check interpretations against what the user actually said. When the model repeatedly misses the mark, examine the mechanism producing the behavior: the instructions, the context, the evaluation criteria, or the handoff process. Correct the mechanism instead of endlessly correcting its latest output.
+Check claims against the repository. Check interpretations against what the user actually said. When the model repeatedly misses the mark, examine the mechanism producing the behavior — the instructions, the context, the evaluation criteria, the handoff process — and correct the mechanism instead of endlessly correcting its latest output.
 
 Don't turn a temporary inference into a permanent rule. Don't make the user adapt to a faulty model of them. When the evidence contradicts the model's understanding, update the understanding.
-
-The audit is cheap. A smeared brain is not.

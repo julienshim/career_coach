@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026.12.16.2
+
+- **README:** a voice pass — the intro, the why, the principles list, and the philosophy sections state the mechanism in concrete sentences: no bold slogans, no aphoristic closes, nothing restated. The journal's older entries lose the narrative padding; the recent entries and every functional section (the tree, the hat table, the routing list, the setup, the state list) stand. Why: a mechanism document that reads like a pitch hides behind its rhythm — the register is the standing one: concrete, declarative, no chatter.
+
 ## 2026.12.16.1
 
 - **CI (the workflow's actions target the supported Node runtime):** the workflow checks out with `actions/checkout@v7` and sets up Python with `actions/setup-python@v7`. Why: the runners retire Node runtimes on a schedule, and actions pinned to older majors are forced onto a retired runtime and warn on every run; the workflow pins the current majors, so every job runs natively on the runtime the runner supports.
@@ -85,7 +89,7 @@
 - **AGENTS (standing rules):** the clock rule and the classify-before-you-pull / budget-is-a-stop rule are added as summarized standing rules, pointing at the canonical wording in standards. Why: a rule that only takes effect if the run volunteers to read the file is not in effect on the run that most needs it — the standing rules are injected, so the load-bearing ones no longer depend on a read.
 - **Tests:** a new suite gates the case-insensitive key (status / caps filters, the link-on-write, no duplicate company) and the near-companions (case variant, far name, fuzzy typo).
 
-Date + version (YYYY.MM.DD.N), newest first. One entry per commit that touches the mechanism, written at commit time, covering every mechanism change since the previous commit. N = that day's commit number. One line per change: what changed and why. Mechanism only — hats, standards, AGENTS, README, the registry contract. Instance changes are recorded in the hat logs and the ledger, not here. The entry is user-agnostic: the "why" names the class of failure a rule prevents, never an instance fact or inference (no dates beyond the entry's own version, no counts, no incident narrative). Uncommitted work lives in `git diff` and the hat logs; this file records what is in the commits. The design narrative — how and why the structure became what it is — lives in the README's How the System Evolved.
+Date + version (YYYY.MM.DD.N), newest first. One entry per commit that touches the mechanism, written at commit time, covering every mechanism change since the previous commit. N = that day's commit number. One line per change: what changed and why. Mechanism only — hats, standards, AGENTS, README, the registry contract. Instance changes are recorded in the hat logs and the ledger, not here. The entry is user-agnostic: the "why" names the class of failure a rule prevents, never an instance fact or inference (no dates beyond the entry's own version, no counts, no incident narrative). Uncommitted work lives in `git diff` and the hat logs; this file records what is in the commits. The design narrative — how and why the structure became what it is — lives in the README's How the system evolved.
 
 ## 2026.11.24.1
 
