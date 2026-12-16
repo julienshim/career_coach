@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026.12.16.1
+
+- **CI (the workflow's actions target the supported Node runtime):** the workflow checks out with `actions/checkout@v7` and sets up Python with `actions/setup-python@v7`. Why: the runners retire Node runtimes on a schedule, and actions pinned to older majors are forced onto a retired runtime and warn on every run; the workflow pins the current majors, so every job runs natively on the runtime the runner supports.
+
 ## 2026.12.15.1
 
 - **Store (the divergence op cross-checks the store against itself):** the run-close scan gains two store-internal checks — an event whose `company_key` disagrees with its linked application's company, and an application with no events. An event with no application link (an informational event) is not checked; the check keys on events WITH a link. Why: every existing check read the markdown state against the store, but none read the store against itself, so a thread smeared across more than one application (an event edited to a new company keeping its old link; a deleted duplicate leaving an event-less application) ran close clean. The mismatch and the orphan are the store cross-checked against itself — cheap joins that catch the whole class on any executor.
