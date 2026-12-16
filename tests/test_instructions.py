@@ -47,6 +47,29 @@ class TestInstructions(unittest.TestCase):
         self.assertEqual(row2["stated_date"], "2026-01-15")
         self.assertEqual(row2["valid_until"], "2026-01-23")
 
+    def test_valid_until_before_stated_date_is_refused(self):
+        # A window that closed before it opened is a typo (most often a wrong
+        # year), not a directive. Refused, nothing written.
+        before = self._count()
+        with self.assertRaises(ValueError):
+            store.instruction(self.db, "follow up ~1/25", "preference",
+                              "search_wide", stated_date="12/9/2026",
+                              valid_until="1/26/2026")
+        self.assertEqual(self._count(), before)  # nothing written on refusal
+
+    def test_valid_until_after_stated_date_is_accepted(self):
+        rowid = store.instruction(self.db, "follow up ~1/25/2027", "preference",
+                                  "search_wide", stated_date="12/9/2026",
+                                  valid_until="1/26/2027")
+        self.assertEqual(self._row(rowid)["valid_until"], "2027-01-26")
+
+    def test_valid_until_null_is_accepted(self):
+        # NULL valid_until (until superseded / withdrawn) is not a window, so
+        # the gate does not apply.
+        rowid = store.instruction(self.db, "no expiry", "preference",
+                                  "search_wide", stated_date="12/9/2026")
+        self.assertIsNone(self._row(rowid)["valid_until"])
+
     def test_ai_instruction_suggested(self):
         rowid = store.instruction(self.db, "try the SQL framing",
                                   "preference", "search_wide", as_user=False)
@@ -166,6 +189,11 @@ class TestWorkingSet(unittest.TestCase):
         today = datetime.date.today().isoformat()
         yesterday = (datetime.date.today()
                      - datetime.timedelta(days=1)).isoformat()
+        # A stated date before the expiry, so the expired directive is a real
+        # shape (valid_until < stated_date is refused — a window that closed
+        # before it opened — so a past expiry needs a past stated date).
+        two_days_ago = (datetime.date.today()
+                        - datetime.timedelta(days=2)).isoformat()
         # The mixed instruction set (the brief's pinned ten):
         # i1 search_wide active; i2 hat 'sourcing' active; i3 hat
         # 'interview' active; i4 application A active, no expiry; i5
@@ -191,7 +219,7 @@ class TestWorkingSet(unittest.TestCase):
             scope_ref_type="application", scope_ref=self.aC)
         self.i6 = store.instruction(
             self.db, "closed yesterday", "preference", "search_wide",
-            valid_until=_md(yesterday))
+            stated_date=_md(two_days_ago), valid_until=_md(yesterday))
         self.i7 = store.instruction(
             self.db, "closes today", "priority", "search_wide",
             valid_until=_md(today))
@@ -327,8 +355,14 @@ class TestWorkingSetDrift(unittest.TestCase):
             scope_ref_type="application", scope_ref=self.aA)
         self.yesterday = (datetime.date.today()
                           - datetime.timedelta(days=1)).isoformat()
+        # A stated date before the expiry: a realistic expired directive
+        # (valid_until < stated_date is refused, so the default stated date
+        # of today would make yesterday's expiry an invalid shape).
+        self.stated_before = (datetime.date.today()
+                              - datetime.timedelta(days=2)).isoformat()
         self.iExp = store.instruction(self.db, "closes soon", "priority",
                                       "search_wide",
+                                      stated_date=_md(self.stated_before),
                                       valid_until=_md(self.yesterday))
 
     def tearDown(self):

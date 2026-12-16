@@ -6,9 +6,10 @@ application status (derived from events, never hand-set), and hat run logs.
 The markdown narrative layer stays in the files; this is the data layer.
 
 User-agnostic mechanism tooling: the db path is always passed in (--db); no
-user path is hardcoded here. The ops are the only writer. Events are
-append-only — there is no UPDATE or DELETE path. Exports reproduce stored
-raw rows verbatim, so `export-ledger` / `export-logs` are byte-stable.
+user path is hardcoded here. The ops are the only writer: `log-event`
+appends a row, `update-event` / `delete-event` correct or remove one in
+place. Exports reproduce the stored rows verbatim, so `export-ledger` /
+`export-logs` are byte-stable.
 
 python3 stdlib only. No dependencies.
 """
@@ -737,8 +738,8 @@ def _link_orphans(conn):
 
 def repair(db_path):
     """One-shot backfill: link every orphaned event to
-    its application on (company key, role) match. The events are
-    append-only as to content; the link column is repairable. The ledger's
+    its application on (company key, role) match. Only the link column is
+    modified; the events' content is left as logged. The ledger's
     raw rows are untouched, so the export is byte-stable. Idempotent — a
     second run links nothing. Returns {"linked": int}."""
     conn = db_connect(db_path)
@@ -1364,6 +1365,11 @@ def update_event(db_path, event_id, date=None, etype=None, company=None,
     log_event builds it — so the ledger shows the edited value directly, no
     correction row, no directive, no flag.
 
+    The application link is re-resolved when the company or role changes:
+    an event edited to a new company never keeps its old application link —
+    the link and the company cannot drift apart. The link is derived by the
+    same _event_application the log path uses.
+
     Returns the list of field names actually changed (empty = nothing to do).
     """
     # Resolve the current row first (a missing id is a refusal, not a no-op).
@@ -1371,14 +1377,15 @@ def update_event(db_path, event_id, date=None, etype=None, company=None,
     try:
         cur = conn.execute(
             "SELECT date, type, company_key, role, channel, outcome, note, "
-            "note_external, url FROM event WHERE id=?", (event_id,))
+            "note_external, url, application_id FROM event WHERE id=?",
+            (event_id,))
         row = cur.fetchone()
     finally:
         conn.close()
     if row is None:
         raise ValueError("no event with id %d" % (event_id,))
     (cur_date, cur_type, cur_company, cur_role, cur_channel,
-     cur_outcome, cur_note, cur_note_ext, cur_url) = row
+     cur_outcome, cur_note, cur_note_ext, cur_url, cur_app_id) = row
 
     # The new values (None = keep the current).
     new_date = date if date is not None else cur_date
@@ -1436,13 +1443,25 @@ def update_event(db_path, event_id, date=None, etype=None, company=None,
     conn = db_connect(db_path)
     try:
         with conn:
+            # Re-resolve the application link when the company or role
+            # changed: the link must follow the company, never keep a stale
+            # one. The same _event_application the log path uses, so the
+            # link is derived from the new (company, role) exactly as a
+            # fresh log would derive it: create-or-reuse when the outcome
+            # sets a status, find-only otherwise. An edit that touches
+            # neither company nor role leaves the link as it was.
+            if "company" in changed or "role" in changed:
+                new_app_id = _event_application(
+                    conn, new_company, new_role, new_outcome)
+            else:
+                new_app_id = cur_app_id
             conn.execute(
                 "UPDATE event SET date=?, date_iso=?, type=?, company_key=?,"
                 " role=?, channel=?, outcome=?, note=?, note_external=?, "
-                "url=?, raw_row=? WHERE id=?",
+                "url=?, application_id=?, raw_row=? WHERE id=?",
                 (new_date, to_iso(new_date), new_type, new_company,
                  new_role, new_channel, new_outcome, new_note, new_note_ext,
-                 new_url,
+                 new_url, new_app_id,
                  format_tsv_row([new_date, new_type, new_company, new_role,
                                  new_channel, new_outcome, ledger_note]),
                  event_id))
@@ -1457,6 +1476,13 @@ def delete_event(db_path, event_id):
     spreadsheet row, instead of appending a "this is a duplicate" correction
     row. The audit trail is the db commit + the run log.
 
+    An application left with no events by the delete is cleaned up: a delete
+    must not leave an event-less application standing. An application that
+    still has events, or other references (an interview, interaction,
+    application_document, or application_contact row), is kept — deleting it
+    would dangle those rows; the divergence op's orphan check surfaces a
+    genuinely orphaned one for review.
+
     Returns the deleted row's (id, date, company_key, role) so the caller can
     log what was removed. Refuses (nothing written) if the id does not exist.
     """
@@ -1464,14 +1490,33 @@ def delete_event(db_path, event_id):
     try:
         with conn:
             row = conn.execute(
-                "SELECT id, date, company_key, role FROM event WHERE id=?",
+                "SELECT id, date, company_key, role, application_id "
+                "FROM event WHERE id=?",
                 (event_id,)).fetchone()
             if row is None:
                 raise ValueError("no event with id %d" % (event_id,))
+            app_id = row[4]
             conn.execute("DELETE FROM event WHERE id=?", (event_id,))
+            if app_id is not None:
+                # The application is cleaned only when nothing references it
+                # any more: no remaining event, and no interview / interaction
+                # / application_document / application_contact row.
+                referenced = conn.execute(
+                    "SELECT 1 FROM event WHERE application_id = ? "
+                    "UNION ALL SELECT 1 FROM interview WHERE application_id = ? "
+                    "UNION ALL SELECT 1 FROM interaction "
+                    "WHERE application_id = ? "
+                    "UNION ALL SELECT 1 FROM application_document "
+                    "WHERE application_id = ? "
+                    "UNION ALL SELECT 1 FROM application_contact "
+                    "WHERE application_id = ? LIMIT 1",
+                    (app_id, app_id, app_id, app_id, app_id)).fetchone()
+                if referenced is None:
+                    conn.execute("DELETE FROM application WHERE id = ?",
+                                 (app_id,))
     finally:
         conn.close()
-    return tuple(row)
+    return tuple(row[:4])
 
 
 def log_run(db_path, hat, date, task, action, decision, next_field):
@@ -1586,29 +1631,70 @@ def _split_outside_parens(text, sep):
     return parts
 
 
+def _index_outside_parens(text, sep):
+    """The index of the first occurrence of sep outside parentheses, or None.
+    The same paren-depth scan _split_outside_parens uses, returning a position
+    instead of a split (the caller needs to compare where the first ':' and the
+    first ' — ' fall)."""
+    depth = 0
+    i = 0
+    n = len(sep)
+    while i < len(text):
+        ch = text[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        elif depth == 0 and text[i:i + n] == sep:
+            return i
+        i += 1
+    return None
+
+
 def _cast_names(line):
-    """The company names named in a cast line. A line may name one company
-    (a per-company line: 'Acme — ...') or many (a grouped line:
-    'Closed: Globex Corp. (3/5), Initech Labs (3/5) — the store
-    holds the rows'). For grouped lines the company names are the
-    comma-separated entries before the first out-of-parens ' — '
-    separator, each with a trailing '(date)' or similar qualifier
-    stripped. Returns a list of name strings."""
+    """The company names named in a cast line. A line is either a per-company
+    line ('Acme — role: annotation') — the name is the part before the first
+    em-dash — or a grouped list ('Closed: A (date), B (date) — annotation',
+    'Submitted, no response as of M/D: A (date), B (date)') whose names are the
+    comma-separated entries after the label. The discriminator: a grouped
+    line's label ':' precedes its first em-dash; a per-company line's em-dash
+    precedes any ':' (or there is none). An entry may carry its own
+    company—role em-dash ('Acme Data Platform — QA Tools
+    (M/D)') — that em-dash is part of the entry, NOT the list boundary, so
+    the entry list is never truncated at it; and a comma inside an entry's
+    parentheses does not split it. Each entry yields its company with any
+    trailing '(qualifier)' and annotation em-dash stripped. Returns a list of
+    name strings."""
     before = line.replace("*", "").strip()
     if before.startswith("- "):
         before = before[2:]
-    # Split on the first em-dash that is NOT inside parentheses
-    name_zone = _split_outside_parens(before, " — ")[0].strip()
-    # If the name zone has a ':' prefix (e.g. 'Closed:', 'Rejected:',
-    # 'Submitted, no response as of 11/12:'), drop the prefix
-    if ":" in name_zone:
-        _prefix, rest = name_zone.split(":", 1)
-        name_zone = rest.strip()
-    # Split on commas: each entry is a company name + optional qualifier
-    entries = [e.strip() for e in name_zone.split(",") if e.strip()]
+    first_colon = _index_outside_parens(before, ":")
+    first_dash = _index_outside_parens(before, " — ")
+    # A grouped line's label ':' comes before its first em-dash; a per-company
+    # line's em-dash comes first (or there is no ':').
+    grouped = (first_colon is not None
+               and (first_dash is None or first_colon < first_dash))
+    if grouped:
+        region = before[first_colon + 1:]
+    elif first_dash is not None:
+        region = before[:first_dash]
+    else:
+        region = before
+    # Split the region on top-level commas only: a comma inside an entry's
+    # parentheses (a comp range, a multi-clause qualifier) is part of the entry.
+    entries = _split_outside_parens(region, ",")
     names = []
     for e in entries:
-        # Strip a trailing '(date)' or '(qualifier)' from the entry
+        e = e.strip()
+        if not e:
+            continue
+        # A final entry may carry the sentence period after its qualifier.
+        if e.endswith(")."):
+            e = e[:-1]
+        # Drop an in-entry annotation em-dash, then a trailing '(qualifier)'.
+        dash = _index_outside_parens(e, " — ")
+        if dash is not None:
+            e = e[:dash].strip()
         m = re.match(r"^(.*?)\s*\([^)]*\)\s*$", e)
         name = m.group(1).strip() if m else e
         # Drop empty or purely-qualifier entries
@@ -1646,6 +1732,14 @@ def divergence(db_path, qa_path, cast_path, hubs_dir=None):
       4. Interview rows — every application with one or more round-state events (the
          _is_round_event predicate, the same test the backfill uses) has at
          least one row in the interview table.
+      5. Link integrity — an event whose company_key disagrees with its
+         linked application's company (the edit-path smear: an event edited
+         to a new company kept its old application link). Events with no
+         application link (informational) are not checked — the check keys
+         on events WITH a link.
+      6. Orphan applications — an application with no events (a deleted
+         duplicate's leftover; the single-source rule is one thread, one
+         application, and an application with no events holds no thread).
      A naming match is bidirectional and case-insensitive: a section or
      line's company part names a store key when either contains the other
      — naming drift is not drift, a company sharing no name at all is.
@@ -1775,6 +1869,40 @@ def divergence(db_path, qa_path, cast_path, hubs_dir=None):
             "interview: %r has %d round event(s) but no interview row"
             % (company_key, count)
         )
+
+    # 5. Link integrity + 6. orphan applications. Both are store-internal
+    # cross-table checks. The link and the company must not be able to drift
+    # apart: an event whose company_key disagrees with its linked
+    # application's company is drift, and update_event re-resolves the link
+    # on a company/role change so the two stay together — this check is the
+    # backstop. An application is created only alongside an event, so an
+    # event-less application is an artifact, never a placeholder (a
+    # deliberate one is named in the run row — the escape).
+    conn = db_connect(db_path)
+    try:
+        mismatches = conn.execute(
+            "SELECT e.id, e.company_key, c.name "
+            "FROM event e "
+            "JOIN application a ON a.id = e.application_id "
+            "JOIN company c ON c.id = a.company_id "
+            "WHERE LOWER(e.company_key) != LOWER(c.name) "
+            "ORDER BY e.id").fetchall()
+        orphans = conn.execute(
+            "SELECT a.id, c.name, a.role "
+            "FROM application a "
+            "JOIN company c ON c.id = a.company_id "
+            "LEFT JOIN event e ON e.application_id = a.id "
+            "WHERE e.id IS NULL ORDER BY a.id").fetchall()
+    finally:
+        conn.close()
+    for eid, event_company, app_company in mismatches:
+        drift.append(
+            "link: event %d company_key %r != linked application's company %r"
+            % (eid, event_company, app_company))
+    for aid, orphan_company, orphan_role in orphans:
+        drift.append(
+            "orphan: application %d (%s, %r) has no events"
+            % (aid, orphan_company, orphan_role))
     return drift
 
 
@@ -3335,8 +3463,11 @@ def instruction(db_path, body, kind, scope_type, scope_ref_type=None,
     """Create an instruction row (the pinned enums, validated before any
     write). as_user -> status 'active'; ai -> 'suggested' (not in force
     until verify-instruction). stated_date defaults to today; dates are
-    M/D/YYYY as stated, stored ISO. supersedes N is atomic with the
-    insert: N must exist with status 'active' or 'suggested'; N becomes
+    M/D/YYYY as stated, stored ISO. A valid_until before the stated_date is
+    refused (a window that closed before it opened is a typo, not a
+    directive).
+    supersedes N is atomic with the insert: N must exist with status
+    'active' or 'suggested'; N becomes
     'superseded' with superseded_by = the new row id (one transaction).
     Returns the new row id."""
     if kind not in INSTR_KINDS:
@@ -3348,6 +3479,18 @@ def instruction(db_path, body, kind, scope_type, scope_ref_type=None,
     if scope_ref_type is not None and scope_ref_type not in INSTR_SCOPE_REFS:
         raise ValueError("bad scope_ref_type %r (want one of: %s)"
                          % (scope_ref_type, ", ".join(INSTR_SCOPE_REFS)))
+    # A window that closed before it opened is not a directive: a
+    # valid_until earlier than the stated_date is a typo (most often a wrong
+    # year), and refusing it at write time keeps a malformed window from
+    # silently expiring a live instruction. The dates compare as ISO —
+    # zero-padded, so lexicographic is chronological.
+    stated_iso = to_iso(stated_date) if stated_date else _today_iso()
+    valid_until_iso = to_iso(valid_until) if valid_until else None
+    if valid_until_iso is not None and valid_until_iso < stated_iso:
+        raise ValueError(
+            "valid_until %s is before stated_date %s — a window that closed "
+            "before it opened is a typo (check the year), not a directive"
+            % (valid_until_iso, stated_iso))
     status = "active" if as_user else "suggested"
     conn = db_connect(db_path)
     try:
@@ -3372,9 +3515,7 @@ def instruction(db_path, body, kind, scope_type, scope_ref_type=None,
                 "status, created_at, updated_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (body, kind, scope_type, scope_ref_type, scope_ref,
-                 scope_ref_text,
-                 to_iso(stated_date) if stated_date else _today_iso(),
-                 to_iso(valid_until) if valid_until else None,
+                 scope_ref_text, stated_iso, valid_until_iso,
                  None, status, _today_iso(), _today_iso()))
             new_id = cur.lastrowid
             if supersedes is not None:
